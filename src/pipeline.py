@@ -1,0 +1,476 @@
+"""End-to-end autonomous racing pipeline connecting FrameSource, Vision, Control, HAL, and Logging."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass
+from pathlib import Path
+import threading
+import time
+from typing import Any
+import cv2
+import numpy as np
+
+from src.control.hybrid_ctrl import HybridController
+from src.control.online_tuner import OnlineTuner
+from src.hal.car_driver import MockCarDriver, SimCarDriver, VehicleInterface, create_driver
+from src.logging.race_recorder import RaceRecorder
+from src.sim.fpv_simulator import FPVSimulator
+from src.vision.lane_tracker import LaneTracker
+from src.vision.sample_generator import ensure_sample_video
+
+
+class FrameSource(ABC):
+    """Unified frame source interface (FR-SRC-01)."""
+
+    @property
+    @abstractmethod
+    def fps(self) -> float:
+        """Nominal source frame rate."""
+
+    @abstractmethod
+    def read(self) -> np.ndarray:
+        """Return the next BGR frame."""
+
+    def close(self) -> None:
+        """Release underlying resources."""
+
+
+class FPVSimulatorSource(FrameSource):
+    """FrameSource backed by the 2.5D FPVSimulator."""
+
+    def __init__(self, simulator: FPVSimulator, fps: float = 30.0) -> None:
+        self.simulator = simulator
+        self._fps = fps
+
+    @property
+    def fps(self) -> float:
+        return self._fps
+
+    def read(self) -> np.ndarray:
+        return self.simulator.render_fpv_frame()
+
+
+class VideoFileSource(FrameSource):
+    """FrameSource reading and looping an MP4/AVI file."""
+
+    def __init__(self, video_path: str | Path) -> None:
+        self.video_path = Path(video_path)
+        self._cap = cv2.VideoCapture(str(self.video_path))
+        if not self._cap.isOpened():
+            raise RuntimeError(f"Unable to open video file: {self.video_path}")
+        raw_fps = float(self._cap.get(cv2.CAP_PROP_FPS))
+        self._fps = raw_fps if 5.0 <= raw_fps <= 120.0 else 30.0
+
+    @property
+    def fps(self) -> float:
+        return self._fps
+
+    def read(self) -> np.ndarray:
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, frame = self._cap.read()
+            if not ok or frame is None:
+                return np.zeros((478, 848, 3), dtype=np.uint8)
+        return frame
+
+    def close(self) -> None:
+        self._cap.release()
+
+
+class LiveCameraSource(FrameSource):
+    """FrameSource for a live USB/IP camera with graceful placeholder fallback."""
+
+    def __init__(self, camera_index: int = 0, fps: float = 30.0) -> None:
+        self._fps = fps
+        self._cap = cv2.VideoCapture(camera_index)
+        self._connected = self._cap.isOpened()
+
+    @property
+    def fps(self) -> float:
+        return self._fps
+
+    def read(self) -> np.ndarray:
+        if self._connected:
+            ok, frame = self._cap.read()
+            if ok and frame is not None:
+                return frame
+        # Graceful fallback frame if no physical camera is connected yet
+        placeholder = np.zeros((478, 848, 3), dtype=np.uint8)
+        placeholder[:, :] = (242, 247, 250)  # warm cream BGR
+        cv2.putText(
+            placeholder,
+            "Live Camera Standby - Connect USB/FPV Receiver",
+            (115, 235),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            (55, 65, 81),
+            2,
+            cv2.LINE_AA,
+        )
+        return placeholder
+
+    def close(self) -> None:
+        if self._cap is not None:
+            self._cap.release()
+
+
+@dataclass
+class TelemetrySnapshot:
+    """Thread-safe telemetry snapshot exposed to REST & WebSocket clients."""
+
+    mode: str = "simulator"
+    running: bool = False
+    emergency_stopped: bool = False
+    wheel_pct: float = 50.0
+    speed_pct: float = 0.0
+    confidence: float = 0.0
+    lateral_error: float = 0.0
+    curvature: float = 0.0
+    recovering: bool = False
+    lap_count: int = 0
+    lap_progress: float = 0.0
+    layout: str = "standard"
+    video_name: str = ""
+    fps: float = 0.0
+    process_time_ms: float = 0.0
+    frame_count: int = 0
+    tuner: dict[str, Any] | None = None
+
+
+class RacingPipeline:
+    """Thread-safe closed-loop autonomous racing pipeline."""
+
+    def __init__(
+        self,
+        sample_dir: str | Path = "data/sample_videos",
+        output_dir: str | Path = "outputs/latest_run",
+        control_config: str | Path = "config/control.yaml",
+        hardware_config: str | Path = "config/hardware.yaml",
+    ) -> None:
+        self.sample_dir = Path(sample_dir)
+        self.output_dir = Path(output_dir)
+        self.control_config = Path(control_config)
+        self.hardware_config = Path(hardware_config)
+
+        self.simulator = FPVSimulator(layout="standard")
+        self.tracker = LaneTracker(config_path=self.control_config)
+        self.controller = HybridController(config_path=self.control_config)
+        self.tuner = OnlineTuner(config_path=self.control_config)
+        self.recorder = RaceRecorder(output_dir=self.output_dir, fps=30.0)
+
+        self._lock = threading.RLock()
+        self._mode: str = "simulator"
+        self._video_name: str = ensure_sample_video(self.sample_dir).name
+        self._source: FrameSource = FPVSimulatorSource(self.simulator)
+        self._driver: VehicleInterface = SimCarDriver(self.simulator)
+
+        self._running = False
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+        self._latest_overlay_jpeg: bytes = b""
+        self._latest_minimap_jpeg: bytes = b""
+        self._telemetry = TelemetrySnapshot(
+            mode=self._mode,
+            layout=self.simulator.layout,
+            video_name=self._video_name,
+            tuner=self.tuner.get_status(),
+        )
+
+        # Online tuner per-lap accumulators
+        self._cur_arm_idx, cur_arm = self.tuner.select_arm()
+        self.controller.update_params(
+            speed_multiplier=cur_arm.speed_multiplier,
+            lookahead_offset_m=cur_arm.lookahead_offset_m,
+        )
+        self._last_lap_seen = 0
+        self._lap_lat_errs: list[float] = []
+        self._lap_speeds: list[float] = []
+        self._lap_off_track = 0
+        self._lap_frames = 0
+        self._fps_ema = 30.0
+
+        # Render initial preview frame so the UI immediately shows a crisp image
+        self._render_idle_preview()
+
+    def list_sample_videos(self) -> list[str]:
+        """Return sorted list of available sample video filenames."""
+        ensure_sample_video(self.sample_dir)
+        files = sorted(
+            list(self.sample_dir.glob("*.mp4")) + list(self.sample_dir.glob("*.avi"))
+        )
+        return [f.name for f in files]
+
+    @staticmethod
+    def _encode_jpeg(frame: np.ndarray, quality: int = 82) -> bytes:
+        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        return buf.tobytes() if ok else b""
+
+    def _render_idle_preview(self) -> None:
+        frame = self._source.read()
+        lane = self.tracker.process_frame(frame)
+        overlay = self.tracker.draw_overlay(frame, lane, 50.0, 0.0)
+        self._latest_overlay_jpeg = self._encode_jpeg(overlay)
+        if self._mode == "simulator":
+            self._latest_minimap_jpeg = self._encode_jpeg(self.simulator.render_minimap())
+        else:
+            self._latest_minimap_jpeg = self._encode_jpeg(self._make_minimap_placeholder())
+
+    def _make_minimap_placeholder(self) -> np.ndarray:
+        img = np.zeros((250, 350, 3), dtype=np.uint8)
+        img[:, :] = (242, 247, 250)  # warm cream
+        cv2.putText(
+            img,
+            f"Mode: {self._mode.upper()}",
+            (85, 118),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (60, 65, 75),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            img,
+            "Mini-map active in Simulator",
+            (58, 150),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.52,
+            (110, 115, 125),
+            1,
+            cv2.LINE_AA,
+        )
+        return img
+
+    def set_mode(self, mode: str, video_name: str | None = None, layout: str | None = None) -> None:
+        """Switch between `simulator`, `video`, and `live` modes cleanly."""
+        mode = mode.lower()
+        if mode not in ("simulator", "video", "live"):
+            raise ValueError(f"Unsupported mode: {mode}")
+
+        with self._lock:
+            self._source.close()
+            self._driver.close()
+            self.recorder.stop()
+            self.tracker.reset()
+            self.controller.reset()
+
+            self._mode = mode
+            if layout and layout in FPVSimulator.available_layouts():
+                self.simulator.set_layout(layout)
+
+            if mode == "simulator":
+                self.simulator.reset()
+                self._source = FPVSimulatorSource(self.simulator)
+                self._driver = SimCarDriver(self.simulator)
+            elif mode == "video":
+                if video_name:
+                    candidate = self.sample_dir / video_name
+                    if candidate.exists():
+                        self._video_name = candidate.name
+                target_video = self.sample_dir / self._video_name
+                if not target_video.exists():
+                    target_video = ensure_sample_video(self.sample_dir)
+                    self._video_name = target_video.name
+                self._source = VideoFileSource(target_video)
+                self._driver = MockCarDriver()
+            else:
+                self._source = LiveCameraSource()
+                self._driver = create_driver(
+                    config_path=self.hardware_config,
+                    simulator=self.simulator,
+                )
+
+            self.recorder.fps = self._source.fps
+            self._last_lap_seen = 0
+            self._lap_lat_errs.clear()
+            self._lap_speeds.clear()
+            self._lap_off_track = 0
+            self._lap_frames = 0
+            self._telemetry.mode = self._mode
+            self._telemetry.layout = self.simulator.layout
+            self._telemetry.video_name = self._video_name
+            self._telemetry.frame_count = 0
+            self._render_idle_preview()
+
+    def update_params(
+        self,
+        max_speed_cap_pct: float | None = None,
+        steering_gain: float | None = None,
+        layout: str | None = None,
+        video_name: str | None = None,
+    ) -> None:
+        """Update live tuning sliders or track/video selection."""
+        with self._lock:
+            self.controller.update_params(
+                max_speed_cap_pct=max_speed_cap_pct,
+                steering_gain=steering_gain,
+            )
+            if layout and layout != self.simulator.layout:
+                self.simulator.set_layout(layout)
+                self._telemetry.layout = self.simulator.layout
+                if not self._running:
+                    self._render_idle_preview()
+            if video_name and video_name != self._video_name:
+                self._video_name = video_name
+                if self._mode == "video":
+                    self.set_mode("video", video_name=video_name)
+
+    def start(self) -> None:
+        """Start or resume the background autonomous control loop."""
+        with self._lock:
+            self.controller.set_emergency_stop(False)
+            self._telemetry.emergency_stopped = False
+            self._running = True
+            self._telemetry.running = True
+            if self._thread is None or not self._thread.is_alive():
+                self._stop_event.clear()
+                self._thread = threading.Thread(target=self._run_loop, daemon=True)
+                self._thread.start()
+
+    def pause(self) -> None:
+        """Pause the control loop without destroying recorded logs."""
+        with self._lock:
+            self._running = False
+            self._telemetry.running = False
+            self._driver.emergency_stop()
+
+    def emergency_stop(self, active: bool = True) -> None:
+        """Engage or release Emergency Stop."""
+        with self._lock:
+            self.controller.set_emergency_stop(active)
+            self._telemetry.emergency_stopped = active
+            if active:
+                self._running = False
+                self._telemetry.running = False
+                self._driver.emergency_stop()
+
+    def reset(self) -> None:
+        """Reset simulator/video, controller, and recorder."""
+        with self._lock:
+            self._running = False
+            self._telemetry.running = False
+            self.controller.set_emergency_stop(False)
+            self.controller.reset()
+            self.tracker.reset()
+            self.recorder.stop()
+            self.set_mode(self._mode, video_name=self._video_name, layout=self.simulator.layout)
+
+    def shutdown(self) -> None:
+        """Cleanly stop thread, hardware driver, frame source, and recorder."""
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        with self._lock:
+            self.recorder.stop()
+            self._driver.close()
+            self._source.close()
+
+    def step_once(self, record: bool = True, dt: float | None = None) -> TelemetrySnapshot:
+        """Execute one deterministic pipeline tick (also used by E2E tests)."""
+        t0 = time.perf_counter()
+        with self._lock:
+            step_dt = dt if dt is not None else (1.0 / max(1.0, self._source.fps))
+            frame = self._source.read()
+            lane = self.tracker.process_frame(frame)
+            cmd = self.controller.compute(lane, dt=step_dt)
+
+            self._driver.send_command(cmd.wheel_pct, cmd.speed_pct)
+            if isinstance(self._driver, SimCarDriver):
+                self._driver.step_simulation(dt=step_dt)
+
+            overlay = self.tracker.draw_overlay(frame, lane, cmd.wheel_pct, cmd.speed_pct)
+            if record:
+                self.recorder.record_frame(frame, overlay, cmd.wheel_pct, cmd.speed_pct)
+
+            # Online tuner across simulator laps
+            if self._mode == "simulator":
+                self._lap_frames += 1
+                self._lap_lat_errs.append(abs(lane.lateral_error))
+                self._lap_speeds.append(cmd.speed_pct)
+                if self.simulator.off_track:
+                    self._lap_off_track += 1
+
+                if self.simulator.lap_count > self._last_lap_seen and self._lap_frames > 15:
+                    self._last_lap_seen = self.simulator.lap_count
+                    mean_err = float(np.mean(self._lap_lat_errs))
+                    mean_spd = float(np.mean(self._lap_speeds))
+                    off_ratio = self._lap_off_track / float(max(1, self._lap_frames))
+                    self.tuner.record_lap_outcome(self._cur_arm_idx, mean_err, off_ratio, mean_spd)
+                    self._cur_arm_idx, next_arm = self.tuner.select_arm()
+                    self.controller.update_params(
+                        speed_multiplier=next_arm.speed_multiplier,
+                        lookahead_offset_m=next_arm.lookahead_offset_m,
+                    )
+                    self._lap_lat_errs.clear()
+                    self._lap_speeds.clear()
+                    self._lap_off_track = 0
+                    self._lap_frames = 0
+
+                self._latest_minimap_jpeg = self._encode_jpeg(self.simulator.render_minimap())
+
+            self._latest_overlay_jpeg = self._encode_jpeg(overlay)
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            inst_fps = 1000.0 / max(0.5, elapsed_ms)
+            self._fps_ema = 0.2 * inst_fps + 0.8 * self._fps_ema
+
+            self._telemetry = TelemetrySnapshot(
+                mode=self._mode,
+                running=self._running,
+                emergency_stopped=cmd.emergency_stopped,
+                wheel_pct=round(cmd.wheel_pct, 1),
+                speed_pct=round(cmd.speed_pct, 1),
+                confidence=round(lane.confidence, 2),
+                lateral_error=round(lane.lateral_error, 3),
+                curvature=round(lane.curvature, 3),
+                recovering=cmd.recovering,
+                lap_count=self.simulator.lap_count if self._mode == "simulator" else 0,
+                lap_progress=round(self.simulator.lap_progress, 2) if self._mode == "simulator" else 0.0,
+                layout=self.simulator.layout,
+                video_name=self._video_name,
+                fps=round(self._fps_ema, 1),
+                process_time_ms=round(lane.process_time_ms, 2),
+                frame_count=self.recorder.frame_count,
+                tuner=self.tuner.get_status(),
+            )
+            return self._telemetry
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                is_running = self._running
+                target_dt = 1.0 / max(1.0, self._source.fps)
+
+            if not is_running:
+                time.sleep(0.05)
+                continue
+
+            t_start = time.perf_counter()
+            self.step_once(record=True, dt=target_dt)
+            elapsed = time.perf_counter() - t_start
+            sleep_time = target_dt - elapsed
+            if sleep_time > 0.001:
+                time.sleep(sleep_time)
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            data = asdict(self._telemetry)
+            data["max_speed_cap_pct"] = self.controller.max_speed_cap_pct
+            data["steering_gain"] = self.controller.steering_gain
+            data["available_videos"] = self.list_sample_videos()
+            data["available_layouts"] = FPVSimulator.available_layouts()
+            return data
+
+    def get_overlay_jpeg(self) -> bytes:
+        with self._lock:
+            return self._latest_overlay_jpeg
+
+    def get_minimap_jpeg(self) -> bytes:
+        with self._lock:
+            return self._latest_minimap_jpeg
+
+    def export_logs_zip(self) -> Path:
+        with self._lock:
+            return self.recorder.export_zip()
