@@ -111,3 +111,21 @@ def test_fastapi_endpoints_and_ui_serving() -> None:
         r_rel = client.post("/api/estop", json={"active": False})
         assert r_rel.status_code == 200
         assert r_rel.json()["emergency_stopped"] is False
+
+        r_qr = client.get("/api/connect-info")
+        assert r_qr.status_code == 200
+        qr_data = r_qr.json()
+        assert qr_data["url"].startswith("http://")
+        assert "<svg" in qr_data["qr_svg"]
+
+        r_dm = client.post("/api/drive-mode", json={"drive_mode": "manual"})
+        assert r_dm.status_code == 200
+        assert r_dm.json()["drive_mode"] == "manual"
+
+        r_man = client.post("/api/manual", json={"wheel_norm": 0.4, "throttle_norm": 0.5})
+        assert r_man.status_code == 200
+        assert r_man.json()["ok"] is True
+
+        r_ai = client.post("/api/drive-mode", json={"drive_mode": "autonomous"})
+        assert r_ai.status_code == 200
+        assert r_ai.json()["drive_mode"] == "autonomous"

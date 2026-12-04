@@ -11,7 +11,12 @@ from typing import Any
 import cv2
 import numpy as np
 
-from src.control.hybrid_ctrl import HybridController
+from src.control.hybrid_ctrl import (
+    ControlCommand,
+    HybridController,
+    apply_steering_expo,
+    slew_rate_limit,
+)
 from src.control.online_tuner import OnlineTuner
 from src.hal.car_driver import MockCarDriver, SimCarDriver, VehicleInterface, create_driver
 from src.logging.race_recorder import RaceRecorder
@@ -121,6 +126,7 @@ class TelemetrySnapshot:
     """Thread-safe telemetry snapshot exposed to REST & WebSocket clients."""
 
     mode: str = "simulator"
+    drive_mode: str = "autonomous"
     running: bool = False
     emergency_stopped: bool = False
     wheel_pct: float = 50.0
@@ -131,7 +137,7 @@ class TelemetrySnapshot:
     recovering: bool = False
     lap_count: int = 0
     lap_progress: float = 0.0
-    layout: str = "standard"
+    layout: str = "official_mat"
     video_name: str = ""
     fps: float = 0.0
     process_time_ms: float = 0.0
@@ -154,7 +160,7 @@ class RacingPipeline:
         self.control_config = Path(control_config)
         self.hardware_config = Path(hardware_config)
 
-        self.simulator = FPVSimulator(layout="standard")
+        self.simulator = FPVSimulator(layout="official_mat")
         self.tracker = LaneTracker(config_path=self.control_config)
         self.controller = HybridController(config_path=self.control_config)
         self.tuner = OnlineTuner(config_path=self.control_config)
@@ -162,6 +168,10 @@ class RacingPipeline:
 
         self._lock = threading.RLock()
         self._mode: str = "simulator"
+        self._drive_mode: str = "autonomous"
+        self._manual_wheel_norm: float = 0.0
+        self._manual_throttle_norm: float = 0.0
+        self._manual_steer_smoothed: float = 0.0
         self._video_name: str = ensure_sample_video(self.sample_dir).name
         self._source: FrameSource = FPVSimulatorSource(self.simulator)
         self._driver: VehicleInterface = SimCarDriver(self.simulator)
@@ -298,6 +308,7 @@ class RacingPipeline:
         self,
         max_speed_cap_pct: float | None = None,
         steering_gain: float | None = None,
+        steering_expo: float | None = None,
         layout: str | None = None,
         video_name: str | None = None,
     ) -> None:
@@ -306,6 +317,7 @@ class RacingPipeline:
             self.controller.update_params(
                 max_speed_cap_pct=max_speed_cap_pct,
                 steering_gain=steering_gain,
+                steering_expo=steering_expo,
             )
             if layout and layout != self.simulator.layout:
                 self.simulator.set_layout(layout)
@@ -316,6 +328,24 @@ class RacingPipeline:
                 self._video_name = video_name
                 if self._mode == "video":
                     self.set_mode("video", video_name=video_name)
+
+    def set_drive_mode(self, drive_mode: str) -> None:
+        """Switch between `autonomous` AI and `manual` driver control."""
+        dm = drive_mode.lower()
+        if dm not in ("autonomous", "manual"):
+            raise ValueError(f"Unsupported drive_mode: {drive_mode}")
+        with self._lock:
+            self._drive_mode = dm
+            self._manual_wheel_norm = 0.0
+            self._manual_throttle_norm = 0.0
+            self._manual_steer_smoothed = 0.0
+            self._telemetry.drive_mode = dm
+
+    def set_manual_input(self, wheel_norm: float, throttle_norm: float) -> None:
+        """Update raw manual steering [-1, 1] and throttle [0, 1] from UI/keyboard/gyro."""
+        with self._lock:
+            self._manual_wheel_norm = float(np.clip(wheel_norm, -1.0, 1.0))
+            self._manual_throttle_norm = float(np.clip(throttle_norm, 0.0, 1.0))
 
     def start(self) -> None:
         """Start or resume the background autonomous control loop."""
@@ -374,7 +404,43 @@ class RacingPipeline:
             step_dt = dt if dt is not None else (1.0 / max(1.0, self._source.fps))
             frame = self._source.read()
             lane = self.tracker.process_frame(frame)
-            cmd = self.controller.compute(lane, dt=step_dt)
+
+            if self._drive_mode == "manual":
+                if self._telemetry.emergency_stopped:
+                    cmd = ControlCommand(
+                        wheel_pct=50.0,
+                        speed_pct=0.0,
+                        steering_norm=0.0,
+                        throttle_norm=0.0,
+                        recovering=False,
+                        emergency_stopped=True,
+                    )
+                else:
+                    expo_steer = apply_steering_expo(
+                        self._manual_wheel_norm * self.controller.steering_gain,
+                        expo=self.controller.steering_expo,
+                        deadzone=self.controller.steering_deadzone,
+                    )
+                    self._manual_steer_smoothed = slew_rate_limit(
+                        self._manual_steer_smoothed,
+                        expo_steer,
+                        self.controller.steering_slew_rate_per_sec,
+                        step_dt,
+                    )
+                    wheel_pct = self.controller.steer_norm_to_pct(self._manual_steer_smoothed)
+                    speed_pct = float(
+                        np.clip(self._manual_throttle_norm * self.controller.max_speed_cap_pct, 0.0, 100.0)
+                    )
+                    cmd = ControlCommand(
+                        wheel_pct=wheel_pct,
+                        speed_pct=speed_pct,
+                        steering_norm=self._manual_steer_smoothed,
+                        throttle_norm=speed_pct / 100.0,
+                        recovering=False,
+                        emergency_stopped=False,
+                    )
+            else:
+                cmd = self.controller.compute(lane, dt=step_dt)
 
             self._driver.send_command(cmd.wheel_pct, cmd.speed_pct)
             if isinstance(self._driver, SimCarDriver):
@@ -418,6 +484,7 @@ class RacingPipeline:
 
             self._telemetry = TelemetrySnapshot(
                 mode=self._mode,
+                drive_mode=self._drive_mode,
                 running=self._running,
                 emergency_stopped=cmd.emergency_stopped,
                 wheel_pct=round(cmd.wheel_pct, 1),
@@ -459,6 +526,7 @@ class RacingPipeline:
             data = asdict(self._telemetry)
             data["max_speed_cap_pct"] = self.controller.max_speed_cap_pct
             data["steering_gain"] = self.controller.steering_gain
+            data["steering_expo"] = self.controller.steering_expo
             data["available_videos"] = self.list_sample_videos()
             data["available_layouts"] = FPVSimulator.available_layouts()
             return data

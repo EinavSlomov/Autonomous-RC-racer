@@ -28,6 +28,29 @@ class ControlCommand:
     emergency_stopped: bool = False
 
 
+def apply_steering_expo(raw_norm: float, expo: float = 0.55, deadzone: float = 0.03) -> float:
+    """Apply center deadband and progressive cubic expo curve: (1 - alpha) * x + alpha * x^3."""
+    val = float(np.clip(raw_norm, -1.0, 1.0))
+    dz = float(np.clip(deadzone, 0.0, 0.25))
+    alpha = float(np.clip(expo, 0.0, 0.95))
+
+    mag = abs(val)
+    if mag <= dz:
+        return 0.0
+
+    # Rescale [dz, 1.0] -> [0.0, 1.0] smoothly
+    x = (mag - dz) / max(1e-6, 1.0 - dz)
+    out_mag = (1.0 - alpha) * x + alpha * (x ** 3)
+    return float(np.clip(math.copysign(out_mag, val), -1.0, 1.0))
+
+
+def slew_rate_limit(current: float, target: float, max_rate_per_sec: float, dt: float) -> float:
+    """Limit step change per tick so steering never jerks abruptly."""
+    max_delta = max(1e-4, float(max_rate_per_sec) * max(1e-3, float(dt)))
+    delta = float(np.clip(target - current, -max_delta, max_delta))
+    return float(np.clip(current + delta, -1.0, 1.0))
+
+
 class HybridController:
     """Pure Pursuit + PID controller with EMA smoothing and lost-line recovery."""
 
@@ -59,6 +82,9 @@ class HybridController:
         self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 75.0))
         self.min_speed_pct: float = float(ctrl.get("min_speed_pct", 18.0))
         self.steering_gain: float = float(ctrl.get("steering_gain", 1.0))
+        self.steering_expo: float = float(ctrl.get("steering_expo", 0.55))
+        self.steering_deadzone: float = float(ctrl.get("steering_deadzone", 0.03))
+        self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 2.8))
         self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
 
         self.lost_line_frames_threshold: int = int(ctrl.get("lost_line_frames_threshold", 5))
@@ -97,6 +123,7 @@ class HybridController:
         self,
         max_speed_cap_pct: float | None = None,
         steering_gain: float | None = None,
+        steering_expo: float | None = None,
         speed_multiplier: float | None = None,
         lookahead_offset_m: float | None = None,
     ) -> None:
@@ -105,6 +132,8 @@ class HybridController:
             self.max_speed_cap_pct = float(np.clip(max_speed_cap_pct, 0.0, 100.0))
         if steering_gain is not None:
             self.steering_gain = float(np.clip(steering_gain, 0.2, 2.5))
+        if steering_expo is not None:
+            self.steering_expo = float(np.clip(steering_expo, 0.0, 0.95))
         if speed_multiplier is not None:
             self.speed_multiplier = float(np.clip(speed_multiplier, 0.5, 1.3))
         if lookahead_offset_m is not None:
@@ -163,15 +192,18 @@ class HybridController:
             )
 
             raw_steer = (0.55 * pp_steer + 0.65 * pid_steer) * self.steering_gain
-            raw_steer = float(np.clip(raw_steer, -1.0, 1.0))
+            expo_steer = apply_steering_expo(raw_steer, expo=self.steering_expo, deadzone=self.steering_deadzone)
 
-            # EMA smoothing for steering
-            self._ema_steer = float(
+            # EMA + slew-rate smoothing for progressive, non-jerky steering
+            ema_target = float(
                 np.clip(
-                    self.steering_ema_alpha * raw_steer + (1.0 - self.steering_ema_alpha) * self._ema_steer,
+                    self.steering_ema_alpha * expo_steer + (1.0 - self.steering_ema_alpha) * self._ema_steer,
                     -1.0,
                     1.0,
                 )
+            )
+            self._ema_steer = slew_rate_limit(
+                self._ema_steer, ema_target, self.steering_slew_rate_per_sec, dt_safe
             )
             if abs(self._ema_steer) > 0.04:
                 self._last_valid_steer = self._ema_steer

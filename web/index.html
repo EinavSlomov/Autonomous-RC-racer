@@ -18,15 +18,23 @@
         </div>
       </div>
 
-      <div class="mode-switcher" role="group" aria-label="Operating Mode">
-        <button class="mode-btn active" data-mode="simulator">Simulator</button>
-        <button class="mode-btn" data-mode="video">Video</button>
-        <button class="mode-btn" data-mode="live">Live Car</button>
+      <div class="topbar-controls">
+        <div class="mode-switcher" role="group" aria-label="Source Mode">
+          <button class="mode-btn active" data-mode="simulator">Simulator</button>
+          <button class="mode-btn" data-mode="video">Video</button>
+          <button class="mode-btn" data-mode="live">Live Car</button>
+        </div>
+
+        <div class="mode-switcher" role="group" aria-label="Drive Mode">
+          <button class="drive-btn active" data-drive="autonomous">Autonomous AI</button>
+          <button class="drive-btn" data-drive="manual">Manual Drive</button>
+        </div>
       </div>
 
-      <button id="btn-estop" class="btn-estop" type="button">
-        EMERGENCY STOP
-      </button>
+      <div class="topbar-actions">
+        <button id="btn-connect-phone" class="btn-secondary" type="button">Connect Phone</button>
+        <button id="btn-estop" class="btn-estop" type="button">EMERGENCY STOP</button>
+      </div>
     </header>
 
     <!-- Zone 2: Large Center Stage -->
@@ -80,7 +88,7 @@
           <div class="field" id="layout-field">
             <label for="select-layout">Simulator Track Layout</label>
             <select id="select-layout">
-              <option value="standard">Standard Mat</option>
+              <option value="official_mat">Official Mat (Main Straight + S-Curves)</option>
               <option value="hairpins">Tight Hairpin Circuit</option>
               <option value="chicane">High-Speed Chicane</option>
             </select>
@@ -97,6 +105,43 @@
         </div>
       </aside>
     </main>
+
+    <!-- Manual Drive Deck (visible in Manual Drive mode) -->
+    <section id="manual-panel" class="card manual-panel hidden">
+      <div class="card-header">
+        <h2>Manual Drive Controller</h2>
+        <div class="manual-badges">
+          <span class="badge badge-idle">WASD / Arrow Keys</span>
+          <button id="btn-gyro" class="btn-gyro" type="button">Enable Phone Tilt</button>
+        </div>
+      </div>
+
+      <div class="manual-grid">
+        <div class="wheel-zone">
+          <div id="touch-wheel" class="touch-wheel" aria-label="Touch Steering Wheel">
+            <div class="wheel-ring">
+              <div class="wheel-spoke"></div>
+              <div class="wheel-hub">STEER</div>
+              <div class="wheel-marker"></div>
+            </div>
+          </div>
+          <span class="manual-hint">Drag left/right to steer (auto-centers on release)</span>
+        </div>
+
+        <div class="throttle-zone">
+          <div class="slider-label">
+            <label for="slider-manual-throttle">Throttle Pedal</label>
+            <span id="label-manual-throttle">0%</span>
+          </div>
+          <input id="slider-manual-throttle" type="range" min="0" max="100" step="1" value="0" />
+          <div class="throttle-presets">
+            <button class="btn-secondary pedal-btn" data-throttle="0" type="button">Coast (0%)</button>
+            <button class="btn-secondary pedal-btn" data-throttle="45" type="button">Cruise (45%)</button>
+            <button class="btn-secondary pedal-btn" data-throttle="80" type="button">Sprint (80%)</button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- Zone 3: Spacious Control Panel -->
     <footer class="card control-panel">
@@ -121,12 +166,33 @@
           </div>
           <input id="slider-steer" type="range" min="0.4" max="2.0" step="0.05" value="1.0" />
         </div>
+
+        <div class="slider-group">
+          <div class="slider-label">
+            <label for="slider-expo">Steering Expo (Smoothness)</label>
+            <span id="label-expo">0.55</span>
+          </div>
+          <input id="slider-expo" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
+        </div>
       </div>
 
       <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
         Download Race Logs (ZIP)
       </a>
     </footer>
+  </div>
+
+  <!-- 1-Scan Smartphone Connection Modal -->
+  <div id="qr-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+    <div class="card modal-card">
+      <div class="card-header">
+        <h2 id="qr-title">Connect Smartphone (1-Scan)</h2>
+        <button id="btn-close-qr" class="btn-secondary" type="button">Close</button>
+      </div>
+      <p class="modal-desc">Point your phone camera at this QR code (same Wi-Fi network) to open the mobile studio &amp; touch controller:</p>
+      <div id="qr-container" class="qr-container">Loading QR...</div>
+      <a id="qr-url-link" class="qr-url" href="#" target="_blank" rel="noopener">http://localhost:8000</a>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

@@ -57,6 +57,8 @@ if %errorlevel% neq 0 (
 )
 
 echo [3/3] Starting server on http://localhost:8000 ...
+for /f "delims=" %%i in ('"venv\Scripts\python.exe" -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('10.255.255.255',1)); print(s.getsockname()[0]); s.close()" 2^>nul') do set "LAN_IP=%%i"
+if not "%LAN_IP%"=="" echo       Mobile URL: http://%LAN_IP%:8000
 echo Press Ctrl+C in this window to stop the server.
 echo.
 

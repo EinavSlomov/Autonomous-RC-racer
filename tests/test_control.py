@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.control.hybrid_ctrl import HybridController
+from src.control.hybrid_ctrl import HybridController, apply_steering_expo
 from src.control.online_tuner import OnlineTuner
 from src.vision.lane_tracker import LaneResult
 
@@ -125,3 +125,15 @@ def test_online_tuner_safety_bounds_and_ucb_selection() -> None:
 
     best = tuner.best_arm()
     assert best == tuner.arms[1]
+
+
+def test_steering_expo_deadzone_and_full_lock() -> None:
+    """Expo curve must zero out deadband, soften small inputs, and preserve full lock."""
+    assert apply_steering_expo(0.02, expo=0.55, deadzone=0.03) == 0.0
+    assert apply_steering_expo(-0.02, expo=0.55, deadzone=0.03) == 0.0
+
+    gentle = apply_steering_expo(0.25, expo=0.60, deadzone=0.03)
+    assert 0.0 < gentle < 0.25
+
+    assert apply_steering_expo(1.0, expo=0.60, deadzone=0.03) == pytest.approx(1.0)
+    assert apply_steering_expo(-1.0, expo=0.60, deadzone=0.03) == pytest.approx(-1.0)

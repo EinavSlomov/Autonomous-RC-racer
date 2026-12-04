@@ -1,10 +1,16 @@
-// Warm Daylight Racing Studio — Frontend Controller
+// Warm Daylight Racing Studio — Frontend Controller (Autonomous + Manual + 1-Scan QR)
 
 const state = {
   running: false,
   emergencyStopped: false,
   mode: "simulator",
+  driveMode: "autonomous",
   videosLoaded: false,
+  manualWheelNorm: 0.0,
+  manualThrottleNorm: 0.0,
+  wheelDragging: false,
+  gyroEnabled: false,
+  keysDown: new Set(),
 };
 
 const el = {
@@ -14,14 +20,17 @@ const el = {
   btnStartPause: document.getElementById("btn-start-pause"),
   btnReset: document.getElementById("btn-reset"),
   modeBtns: document.querySelectorAll(".mode-btn"),
+  driveBtns: document.querySelectorAll(".drive-btn"),
   layoutField: document.getElementById("layout-field"),
   videoField: document.getElementById("video-field"),
   selectLayout: document.getElementById("select-layout"),
   selectVideo: document.getElementById("select-video"),
   sliderSpeed: document.getElementById("slider-speed"),
   sliderSteer: document.getElementById("slider-steer"),
+  sliderExpo: document.getElementById("slider-expo"),
   labelSpeed: document.getElementById("label-speed"),
   labelSteer: document.getElementById("label-steer"),
+  labelExpo: document.getElementById("label-expo"),
   valWheel: document.getElementById("val-wheel"),
   valSpeed: document.getElementById("val-speed"),
   valConf: document.getElementById("val-conf"),
@@ -29,6 +38,18 @@ const el = {
   valFps: document.getElementById("val-fps"),
   steerNeedle: document.getElementById("steer-needle"),
   tunerSummary: document.getElementById("tuner-summary"),
+  manualPanel: document.getElementById("manual-panel"),
+  touchWheel: document.getElementById("touch-wheel"),
+  wheelRing: document.querySelector(".wheel-ring"),
+  sliderManualThrottle: document.getElementById("slider-manual-throttle"),
+  labelManualThrottle: document.getElementById("label-manual-throttle"),
+  pedalBtns: document.querySelectorAll(".pedal-btn"),
+  btnGyro: document.getElementById("btn-gyro"),
+  btnConnectPhone: document.getElementById("btn-connect-phone"),
+  btnCloseQr: document.getElementById("btn-close-qr"),
+  qrModal: document.getElementById("qr-modal"),
+  qrContainer: document.getElementById("qr-container"),
+  qrUrlLink: document.getElementById("qr-url-link"),
 };
 
 async function postJson(url, body = {}) {
@@ -38,21 +59,29 @@ async function postJson(url, body = {}) {
     body: JSON.stringify(body),
   });
   if (res.ok) {
-    applyStatus(await res.json());
+    const json = await res.json();
+    if (json.mode) applyStatus(json);
+    return json;
   }
+  return null;
 }
 
 function applyStatus(data) {
   state.running = Boolean(data.running);
   state.emergencyStopped = Boolean(data.emergency_stopped);
   state.mode = data.mode || "simulator";
+  state.driveMode = data.drive_mode || "autonomous";
 
-  // Mode buttons & source fields
   el.modeBtns.forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === state.mode);
   });
+  el.driveBtns.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.drive === state.driveMode);
+  });
+
   el.layoutField.classList.toggle("hidden", state.mode !== "simulator");
   el.videoField.classList.toggle("hidden", state.mode !== "video");
+  el.manualPanel.classList.toggle("hidden", state.driveMode !== "manual");
 
   if (data.layout && el.selectLayout.value !== data.layout) {
     el.selectLayout.value = data.layout;
@@ -70,7 +99,6 @@ function applyStatus(data) {
     state.videosLoaded = true;
   }
 
-  // Run & E-Stop badges
   el.statusDot.classList.toggle("running", state.running && !state.emergencyStopped);
   el.statusDot.classList.toggle("estop", state.emergencyStopped);
   el.btnEstop.classList.toggle("active", state.emergencyStopped);
@@ -80,8 +108,13 @@ function applyStatus(data) {
     el.runBadge.className = "badge badge-estop";
     el.btnEstop.textContent = "RELEASE E-STOP";
   } else if (state.running) {
-    el.runBadge.textContent = data.recovering ? "RECOVERING" : "RUNNING";
-    el.runBadge.className = data.recovering ? "badge badge-idle" : "badge badge-sage";
+    if (state.driveMode === "manual") {
+      el.runBadge.textContent = "MANUAL DRIVE";
+      el.runBadge.className = "badge badge-sage";
+    } else {
+      el.runBadge.textContent = data.recovering ? "RECOVERING" : "RUNNING AI";
+      el.runBadge.className = data.recovering ? "badge badge-idle" : "badge badge-sage";
+    }
     el.btnEstop.textContent = "EMERGENCY STOP";
   } else {
     el.runBadge.textContent = "PAUSED";
@@ -89,9 +122,12 @@ function applyStatus(data) {
     el.btnEstop.textContent = "EMERGENCY STOP";
   }
 
-  el.btnStartPause.textContent = state.running ? "Pause" : "Start Autonomous";
+  el.btnStartPause.textContent = state.running
+    ? "Pause"
+    : state.driveMode === "manual"
+      ? "Start Manual Drive"
+      : "Start Autonomous";
 
-  // Telemetry metrics
   const wheel = Number(data.wheel_pct ?? 50);
   const speed = Number(data.speed_pct ?? 0);
   el.valWheel.textContent = `${wheel.toFixed(1)}%`;
@@ -110,13 +146,11 @@ function applyStatus(data) {
   }
 }
 
-// Event listeners
+// Top bar & control actions
 el.btnStartPause.addEventListener("click", () => {
   postJson(state.running ? "/api/pause" : "/api/start");
 });
-
 el.btnReset.addEventListener("click", () => postJson("/api/reset"));
-
 el.btnEstop.addEventListener("click", () => {
   postJson("/api/estop", { active: !state.emergencyStopped });
 });
@@ -131,14 +165,20 @@ el.modeBtns.forEach((btn) => {
   });
 });
 
+el.driveBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    postJson("/api/drive-mode", { drive_mode: btn.dataset.drive });
+  });
+});
+
 el.selectLayout.addEventListener("change", () => {
   postJson("/api/params", { layout: el.selectLayout.value });
 });
-
 el.selectVideo.addEventListener("change", () => {
   postJson("/api/params", { video_name: el.selectVideo.value });
 });
 
+// Sliders (Max Speed Cap, Steering Gain, Steering Expo)
 let paramTimer = null;
 function sendSliders() {
   clearTimeout(paramTimer);
@@ -146,21 +186,164 @@ function sendSliders() {
     postJson("/api/params", {
       max_speed_cap_pct: Number(el.sliderSpeed.value),
       steering_gain: Number(el.sliderSteer.value),
+      steering_expo: Number(el.sliderExpo.value),
     });
-  }, 60);
+  }, 50);
 }
 
 el.sliderSpeed.addEventListener("input", () => {
   el.labelSpeed.textContent = `${el.sliderSpeed.value}%`;
   sendSliders();
 });
-
 el.sliderSteer.addEventListener("input", () => {
   el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`;
   sendSliders();
 });
+el.sliderExpo.addEventListener("input", () => {
+  el.labelExpo.textContent = `${Number(el.sliderExpo.value).toFixed(2)}`;
+  sendSliders();
+});
 
-// WebSocket telemetry with automatic polling fallback
+// 1-Scan QR Code Modal
+el.btnConnectPhone.addEventListener("click", async () => {
+  el.qrModal.classList.remove("hidden");
+  try {
+    const res = await fetch("/api/connect-info");
+    if (res.ok) {
+      const info = await res.json();
+      el.qrContainer.innerHTML = info.qr_svg;
+      el.qrUrlLink.href = info.url;
+      el.qrUrlLink.textContent = info.url;
+    }
+  } catch (_) {
+    el.qrContainer.textContent = "Could not load QR code.";
+  }
+});
+el.btnCloseQr.addEventListener("click", () => el.qrModal.classList.add("hidden"));
+el.qrModal.addEventListener("click", (evt) => {
+  if (evt.target === el.qrModal) el.qrModal.classList.add("hidden");
+});
+
+// Manual Drive: Touch Steering Wheel + Spring-Back Auto-Centering + WASD + Gyro
+function updateWheelVisual() {
+  const deg = state.manualWheelNorm * 115;
+  el.wheelRing.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+}
+
+function sendManualInput() {
+  if (state.driveMode !== "manual") return;
+  fetch("/api/manual", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      wheel_norm: state.manualWheelNorm,
+      throttle_norm: state.manualThrottleNorm,
+    }),
+  }).catch(() => {});
+}
+
+let dragStartX = 0;
+let dragBaseWheel = 0;
+el.touchWheel.addEventListener("pointerdown", (e) => {
+  state.wheelDragging = true;
+  dragStartX = e.clientX;
+  dragBaseWheel = state.manualWheelNorm;
+  el.touchWheel.setPointerCapture(e.pointerId);
+});
+el.touchWheel.addEventListener("pointermove", (e) => {
+  if (!state.wheelDragging) return;
+  const dx = e.clientX - dragStartX;
+  state.manualWheelNorm = Math.max(-1, Math.min(1, dragBaseWheel + dx / 85));
+  updateWheelVisual();
+});
+const releaseWheel = () => {
+  state.wheelDragging = false;
+};
+el.touchWheel.addEventListener("pointerup", releaseWheel);
+el.touchWheel.addEventListener("pointercancel", releaseWheel);
+
+el.sliderManualThrottle.addEventListener("input", () => {
+  const pct = Number(el.sliderManualThrottle.value);
+  state.manualThrottleNorm = pct / 100.0;
+  el.labelManualThrottle.textContent = `${pct}%`;
+});
+el.pedalBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const pct = Number(btn.dataset.throttle);
+    el.sliderManualThrottle.value = String(pct);
+    el.labelManualThrottle.textContent = `${pct}%`;
+    state.manualThrottleNorm = pct / 100.0;
+  });
+});
+
+window.addEventListener("keydown", (e) => {
+  if (state.driveMode !== "manual") return;
+  const k = e.key.toLowerCase();
+  if (["w", "s", "a", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+    state.keysDown.add(k);
+  }
+});
+window.addEventListener("keyup", (e) => {
+  state.keysDown.delete(e.key.toLowerCase());
+});
+
+// Optional Phone Tilt / Gyro steering
+el.btnGyro.addEventListener("click", async () => {
+  if (!state.gyroEnabled && typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+    try {
+      const perm = await DeviceOrientationEvent.requestPermission();
+      if (perm !== "granted") return;
+    } catch (_) {
+      return;
+    }
+  }
+  state.gyroEnabled = !state.gyroEnabled;
+  el.btnGyro.classList.toggle("active", state.gyroEnabled);
+  el.btnGyro.textContent = state.gyroEnabled ? "Phone Tilt: ON" : "Enable Phone Tilt";
+});
+
+window.addEventListener("deviceorientation", (e) => {
+  if (!state.gyroEnabled || state.driveMode !== "manual" || state.wheelDragging) return;
+  const tilt = Number(e.gamma ?? 0); // -90..90 deg
+  state.manualWheelNorm = Math.max(-1, Math.min(1, tilt / 35));
+  updateWheelVisual();
+});
+
+// Smooth 25Hz manual input loop + spring-back auto-centering
+setInterval(() => {
+  if (state.driveMode !== "manual") return;
+
+  const left = state.keysDown.has("a") || state.keysDown.has("arrowleft");
+  const right = state.keysDown.has("d") || state.keysDown.has("arrowright");
+  const fwd = state.keysDown.has("w") || state.keysDown.has("arrowup");
+  const brake = state.keysDown.has("s") || state.keysDown.has("arrowdown");
+
+  if (left && !right) {
+    state.manualWheelNorm = Math.max(-1, state.manualWheelNorm - 0.14);
+  } else if (right && !left) {
+    state.manualWheelNorm = Math.min(1, state.manualWheelNorm + 0.14);
+  } else if (!state.wheelDragging && !state.gyroEnabled) {
+    // Smooth spring-back toward center
+    state.manualWheelNorm *= 0.72;
+    if (Math.abs(state.manualWheelNorm) < 0.015) state.manualWheelNorm = 0;
+  }
+
+  if (fwd) {
+    state.manualThrottleNorm = Math.min(1, state.manualThrottleNorm + 0.08);
+    const pct = Math.round(state.manualThrottleNorm * 100);
+    el.sliderManualThrottle.value = String(pct);
+    el.labelManualThrottle.textContent = `${pct}%`;
+  } else if (brake) {
+    state.manualThrottleNorm = 0;
+    el.sliderManualThrottle.value = "0";
+    el.labelManualThrottle.textContent = "0%";
+  }
+
+  updateWheelVisual();
+  sendManualInput();
+}, 40);
+
+// WebSocket telemetry
 function connectTelemetry() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
@@ -169,13 +352,8 @@ function connectTelemetry() {
       applyStatus(JSON.parse(evt.data));
     } catch (_) {}
   };
-  ws.onclose = () => {
-    setTimeout(connectTelemetry, 1500);
-  };
+  ws.onclose = () => setTimeout(connectTelemetry, 1500);
 }
 
-fetch("/api/status")
-  .then((r) => r.json())
-  .then(applyStatus)
-  .catch(() => {});
+fetch("/api/status").then((r) => r.json()).then(applyStatus).catch(() => {});
 connectTelemetry();

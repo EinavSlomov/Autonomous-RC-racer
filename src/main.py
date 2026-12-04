@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+import socket
 from typing import AsyncGenerator
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+import segno
 
 from src.pipeline import RacingPipeline
 
@@ -39,12 +41,43 @@ class ModeRequest(BaseModel):
 class ParamsRequest(BaseModel):
     max_speed_cap_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     steering_gain: float | None = Field(default=None, ge=0.2, le=2.5)
+    steering_expo: float | None = Field(default=None, ge=0.0, le=0.95)
     layout: str | None = None
     video_name: str | None = None
 
 
+class DriveModeRequest(BaseModel):
+    drive_mode: str = Field(..., pattern="^(autonomous|manual)$")
+
+
+class ManualInputRequest(BaseModel):
+    wheel_norm: float = Field(0.0, ge=-1.0, le=1.0)
+    throttle_norm: float = Field(0.0, ge=0.0, le=1.0)
+
+
 class EstopRequest(BaseModel):
     active: bool = True
+
+
+def _get_lan_ip() -> str:
+    """Detect the host's primary LAN IPv4 address without external network traffic."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        ip = sock.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    try:
+        hostname_ip = socket.gethostbyname(socket.gethostname())
+        if hostname_ip and not hostname_ip.startswith("127."):
+            return hostname_ip
+    except OSError:
+        pass
+    return "127.0.0.1"
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -58,6 +91,22 @@ async def index() -> HTMLResponse:
 @app.get("/api/status")
 async def get_status() -> dict:
     return pipeline.get_status()
+
+
+@app.get("/api/connect-info")
+async def get_connect_info(request: Request) -> dict:
+    """Return local LAN URL and inline SVG QR code for 1-scan smartphone connection."""
+    lan_ip = _get_lan_ip()
+    port = request.url.port or 8000
+    url = f"http://{lan_ip}:{port}"
+    qr = segno.make(url)
+    qr_svg = qr.svg_inline(scale=5, border=2, dark="#1F2937", light="#FFFDF9")
+    return {
+        "url": url,
+        "lan_ip": lan_ip,
+        "port": port,
+        "qr_svg": qr_svg,
+    }
 
 
 @app.post("/api/start")
@@ -98,10 +147,23 @@ async def update_params(req: ParamsRequest) -> dict:
     pipeline.update_params(
         max_speed_cap_pct=req.max_speed_cap_pct,
         steering_gain=req.steering_gain,
+        steering_expo=req.steering_expo,
         layout=req.layout,
         video_name=req.video_name,
     )
     return pipeline.get_status()
+
+
+@app.post("/api/drive-mode")
+async def set_drive_mode(req: DriveModeRequest) -> dict:
+    pipeline.set_drive_mode(req.drive_mode)
+    return pipeline.get_status()
+
+
+@app.post("/api/manual")
+async def set_manual_input(req: ManualInputRequest) -> dict:
+    pipeline.set_manual_input(req.wheel_norm, req.throttle_norm)
+    return {"ok": True}
 
 
 async def _mjpeg_generator(fetch_fn) -> AsyncGenerator[bytes, None]:
