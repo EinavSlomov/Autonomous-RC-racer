@@ -1,0 +1,64 @@
+# Autonomous FPV RC Racer — Vision & Control Configuration
+# Authors: Einav Slomov and Ohad Ben Nun
+
+vision:
+  # Crop bottom 52% of frame to ignore upper background clutter (chairs, desks, feet)
+  roi_bottom_ratio: 0.52
+
+  # Adaptive white dashed centerline HSV bounds
+  white_hsv_low: [0, 0, 175]
+  white_hsv_high: [180, 65, 255]
+
+  # Red/white curbing HSV bounds (two ranges for red wrap-around in HSV)
+  red_hsv_low_1: [0, 90, 80]
+  red_hsv_high_1: [12, 255, 255]
+  red_hsv_low_2: [168, 90, 80]
+  red_hsv_high_2: [180, 255, 255]
+
+  # Temporal EMA smoothing factor for detected centerline coefficients (0..1)
+  centerline_ema_alpha: 0.35
+
+  # Minimum pixel count to consider a valid lane detection
+  min_lane_pixels: 45
+
+  # Overlay styling (BGR)
+  overlay_path_color: [0, 230, 255]
+  overlay_text_color: [60, 220, 60]
+
+pure_pursuit:
+  wheelbase_m: 0.11
+  lookahead_min_m: 0.22
+  lookahead_max_m: 0.55
+  lookahead_speed_gain: 0.25
+
+pid:
+  kp: 1.15
+  ki: 0.02
+  kd: 0.18
+  integral_limit: 0.35
+
+control:
+  # Steering and throttle smoothing (0..1, higher = more responsive, lower = smoother)
+  steering_ema_alpha: 0.45
+  speed_ema_alpha: 0.35
+
+  # Global safety caps (0..100%)
+  max_speed_cap_pct: 75.0
+  min_speed_pct: 18.0
+  steering_gain: 1.0
+
+  # Curvature-based speed reduction factor
+  curvature_speed_gain: 1.6
+
+  # Lost-line recovery
+  lost_line_frames_threshold: 5
+  lost_line_crawl_speed_pct: 15.0
+
+online_tuner:
+  enabled: true
+  ucb_exploration: 0.45
+  # Candidate multipliers applied safely within [min_bound, max_bound]
+  speed_multipliers: [0.85, 0.95, 1.0, 1.08, 1.15]
+  lookahead_offsets_m: [-0.05, 0.0, 0.05, 0.10]
+  max_speed_multiplier_bound: 1.15
+  min_speed_multiplier_bound: 0.75

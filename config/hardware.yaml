@@ -1,0 +1,24 @@
+# Autonomous FPV RC Racer — Hardware Abstraction Layer (HAL) Configuration
+# Switch `mode` between: sim | mock | udp | http
+# When the physical RC car arrives, set `mode` to "udp" or "http" and update `wifi_car.ip`.
+
+mode: "sim"
+
+vehicle:
+  scale: "1:24"
+  wheelbase_m: 0.11
+  max_steer_deg: 28.0
+  # External actuator mapping:
+  # Wheel: 0% (full left) .. 50% (straight) .. 100% (full right)
+  # Speed: 0% (stopped) .. 100% (full throttle)
+  steer_center_pct: 50.0
+  min_pct: 0.0
+  max_pct: 100.0
+
+wifi_car:
+  ip: "192.168.4.1"
+  udp_port: 4210
+  http_port: 80
+  http_endpoint: "/api/control"
+  timeout_sec: 0.15
+  failsafe_stop_on_disconnect: true
