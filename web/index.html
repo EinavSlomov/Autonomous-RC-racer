@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous FPV RC Racer — Warm Daylight Studio</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body>
   <div class="studio-shell">
@@ -191,10 +191,11 @@
       </div>
       <p class="modal-desc">Point your phone camera at this QR code (same Wi-Fi network) to open the mobile studio &amp; touch controller:</p>
       <div id="qr-container" class="qr-container">Loading QR...</div>
-      <a id="qr-url-link" class="qr-url" href="#" target="_blank" rel="noopener">http://localhost:8000</a>
+      <input id="qr-url-text" class="qr-url-input" type="text" readonly value="http://localhost:8000" aria-label="Mobile URL" />
+      <a id="qr-url-link" class="qr-url" href="#" target="_blank" rel="noopener">Open Mobile Controller</a>
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

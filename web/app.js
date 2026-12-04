@@ -49,6 +49,7 @@ const el = {
   btnCloseQr: document.getElementById("btn-close-qr"),
   qrModal: document.getElementById("qr-modal"),
   qrContainer: document.getElementById("qr-container"),
+  qrUrlText: document.getElementById("qr-url-text"),
   qrUrlLink: document.getElementById("qr-url-link"),
 };
 
@@ -166,8 +167,12 @@ el.modeBtns.forEach((btn) => {
 });
 
 el.driveBtns.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    postJson("/api/drive-mode", { drive_mode: btn.dataset.drive });
+  btn.addEventListener("click", async () => {
+    const targetDrive = btn.dataset.drive;
+    state.driveMode = targetDrive;
+    el.driveBtns.forEach((b) => b.classList.toggle("active", b.dataset.drive === targetDrive));
+    el.manualPanel.classList.toggle("hidden", targetDrive !== "manual");
+    await postJson("/api/drive-mode", { drive_mode: targetDrive });
   });
 });
 
@@ -207,13 +212,17 @@ el.sliderExpo.addEventListener("input", () => {
 // 1-Scan QR Code Modal
 el.btnConnectPhone.addEventListener("click", async () => {
   el.qrModal.classList.remove("hidden");
+  el.qrContainer.textContent = "Generating QR code...";
   try {
     const res = await fetch("/api/connect-info");
     if (res.ok) {
       const info = await res.json();
-      el.qrContainer.innerHTML = info.qr_svg;
+      el.qrContainer.innerHTML = info.qr_svg || "";
+      if (el.qrUrlText) el.qrUrlText.value = info.url;
       el.qrUrlLink.href = info.url;
       el.qrUrlLink.textContent = info.url;
+    } else {
+      el.qrContainer.textContent = "Server returned an error fetching connect info.";
     }
   } catch (_) {
     el.qrContainer.textContent = "Could not load QR code.";
@@ -262,10 +271,18 @@ const releaseWheel = () => {
 el.touchWheel.addEventListener("pointerup", releaseWheel);
 el.touchWheel.addEventListener("pointercancel", releaseWheel);
 
+function ensureManualRunning() {
+  if (state.driveMode === "manual" && !state.running && !state.emergencyStopped) {
+    state.running = true;
+    postJson("/api/start");
+  }
+}
+
 el.sliderManualThrottle.addEventListener("input", () => {
   const pct = Number(el.sliderManualThrottle.value);
   state.manualThrottleNorm = pct / 100.0;
   el.labelManualThrottle.textContent = `${pct}%`;
+  if (pct > 0) ensureManualRunning();
 });
 el.pedalBtns.forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -273,6 +290,7 @@ el.pedalBtns.forEach((btn) => {
     el.sliderManualThrottle.value = String(pct);
     el.labelManualThrottle.textContent = `${pct}%`;
     state.manualThrottleNorm = pct / 100.0;
+    if (pct > 0) ensureManualRunning();
   });
 });
 
@@ -281,6 +299,7 @@ window.addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase();
   if (["w", "s", "a", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
     state.keysDown.add(k);
+    if (k === "w" || k === "arrowup") ensureManualRunning();
   }
 });
 window.addEventListener("keyup", (e) => {

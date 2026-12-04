@@ -41,24 +41,18 @@ if not exist "venv\Scripts\python.exe" (
 
 call "venv\Scripts\activate.bat"
 
-REM Install dependencies if missing
-"venv\Scripts\python.exe" -c "import fastapi, uvicorn, cv2, numpy, yaml, pytest" >nul 2>&1
+REM Ensure all dependencies (including new additions) are installed
+echo [2/3] Checking/installing dependencies from requirements.txt...
+"venv\Scripts\python.exe" -m pip install -q -r requirements.txt
 if %errorlevel% neq 0 (
-    echo [2/3] Installing dependencies from requirements.txt...
-    "venv\Scripts\python.exe" -m pip install --upgrade pip
-    "venv\Scripts\python.exe" -m pip install -r requirements.txt
-    if %errorlevel% neq 0 (
-        echo [ERROR] Failed to install dependencies.
-        pause
-        exit /b 1
-    )
-) else (
-    echo [2/3] Dependencies already installed.
+    echo [ERROR] Failed to install dependencies.
+    pause
+    exit /b 1
 )
 
 echo [3/3] Starting server on http://localhost:8000 ...
-for /f "delims=" %%i in ('"venv\Scripts\python.exe" -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('10.255.255.255',1)); print(s.getsockname()[0]); s.close()" 2^>nul') do set "LAN_IP=%%i"
-if not "%LAN_IP%"=="" echo       Mobile URL: http://%LAN_IP%:8000
+for /f "delims=" %%i in ('"venv\Scripts\python.exe" -c "from src.main import _get_lan_ip; print(_get_lan_ip())" 2^>nul') do set "LAN_IP=%%i"
+if not "%LAN_IP%"=="" echo       Mobile URL (LAN): http://%LAN_IP%:8000
 echo Press Ctrl+C in this window to stop the server.
 echo.
 

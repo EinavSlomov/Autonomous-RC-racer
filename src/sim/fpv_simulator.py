@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from pathlib import Path
 from typing import Literal
 import cv2
 import numpy as np
@@ -133,21 +134,22 @@ class FPVSimulator:
     def _generate_track_centerline(self, layout: TrackLayout) -> np.ndarray:
         """Generate a smooth, closed 2D track centerline in pixel coordinates."""
         if layout == "official_mat":
-            # Long main straight along bottom, sweeping turn 1, tight inner S-curves/switchbacks
+            # Proportioned to match the assignment's indoor racing mat:
+            # long main straight, sweeping Turn 1, gentle back-section S-curves, and hairpin return
             waypoints = np.float32([
-                [660, 825],   # Start/Finish on main straight (heading right)
-                [980, 825],   # End of main straight
-                [1215, 760],  # Turn 1 entry
-                [1245, 535],  # Right sweeper
-                [1145, 250],  # Top-right corner
-                [920, 195],   # Back straight entry
-                [775, 365],   # Inner S-curve 1 (dip down)
-                [630, 210],   # Inner S-curve 2 (crest up)
-                [465, 425],   # Tight inner switchback
-                [255, 255],   # Top-left hairpin
-                [175, 480],   # Left sweeper
-                [215, 755],   # Final corner onto main straight
-                [410, 825],   # Main straight entry
+                [640, 835],   # Start/Finish on main straight (heading right)
+                [990, 835],   # End of main straight
+                [1220, 745],  # Turn 1 entry
+                [1245, 505],  # Right sweeper
+                [1125, 240],  # Top-right corner
+                [885, 200],   # Back straight entry
+                [740, 325],   # Inner S-curve 1
+                [585, 215],   # Inner S-curve 2
+                [435, 375],   # Inner switchback
+                [245, 250],   # Top-left corner
+                [175, 485],   # Left sweeper
+                [225, 760],   # Final corner onto main straight
+                [420, 835],   # Main straight entry
             ])
             return _catmull_rom_closed(waypoints, samples_per_seg=56)
 
@@ -172,7 +174,15 @@ class FPVSimulator:
         return np.stack([xs, ys], axis=1).astype(np.float32)
 
     def _render_mat(self) -> None:
-        """Pre-render the 2D racing mat with textured green infield, asphalt, curbs, and markings."""
+        """Pre-render the 2D racing mat, or load custom `data/track_map.png` if provided."""
+        custom_map = Path("data/track_map.png")
+        if self.layout == "official_mat" and custom_map.exists():
+            loaded = cv2.imread(str(custom_map))
+            if loaded is not None:
+                self._mat_img = cv2.resize(loaded, (self.MAT_W_PX, self.MAT_H_PX), interpolation=cv2.INTER_AREA)
+                self._minimap_base = cv2.resize(self._mat_img, (self.MINIMAP_W, self.MINIMAP_H), interpolation=cv2.INTER_AREA)
+                return
+
         # 1. Textured sage-green infield turf
         mat = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
         mat[:, :] = (76, 114, 72)

@@ -59,25 +59,54 @@ class EstopRequest(BaseModel):
     active: bool = True
 
 
+def _is_virtual_wsl_ip(ip: str) -> bool:
+    """Detect common WSL2 / Hyper-V / Docker virtual bridge gateway IPs (172.16-31.*.1)."""
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b, _, d = (int(p) for p in parts)
+    except ValueError:
+        return False
+    return a == 172 and 16 <= b <= 31 and d == 1
+
+
 def _get_lan_ip() -> str:
-    """Detect the host's primary LAN IPv4 address without external network traffic."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    """Detect the host's primary Wi-Fi/Ethernet LAN IPv4 address (ignoring virtual WSL/Hyper-V)."""
+    candidates: list[str] = []
+
+    for target in ("8.8.8.8", "192.168.1.1"):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect((target, 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith(("127.", "169.254.")):
+                candidates.append(ip)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
     try:
-        sock.connect(("10.255.255.255", 1))
-        ip = sock.getsockname()[0]
-        if ip and not ip.startswith("127."):
-            return ip
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0])
+            if ip and not ip.startswith(("127.", "169.254.")):
+                candidates.append(ip)
     except OSError:
         pass
-    finally:
-        sock.close()
-    try:
-        hostname_ip = socket.gethostbyname(socket.gethostname())
-        if hostname_ip and not hostname_ip.startswith("127."):
-            return hostname_ip
-    except OSError:
-        pass
-    return "127.0.0.1"
+
+    # Filter out virtual WSL/Hyper-V gateways first
+    physical = [ip for ip in candidates if not _is_virtual_wsl_ip(ip)]
+    pool = physical or candidates
+    if not pool:
+        return "127.0.0.1"
+
+    # Prefer 192.168.* (home/hotspot), then 10.* (campus/corp LAN), then others
+    for prefix in ("192.168.", "10."):
+        for ip in pool:
+            if ip.startswith(prefix):
+                return ip
+    return pool[0]
 
 
 @app.get("/", response_class=HTMLResponse)
