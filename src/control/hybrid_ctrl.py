@@ -1,0 +1,220 @@
+"""Hybrid Pure Pursuit + PID controller with curvature speed scheduling and lost-line recovery.
+
+Maps internal normalized steering [-1.0, 1.0] to [0%, 100%] (50% = straight,
+<50% = left, >50% = right) and throttle [0.0, 1.0] to [0%, 100%].
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+from typing import Any
+import numpy as np
+import yaml
+
+from src.vision.lane_tracker import LaneResult
+
+
+@dataclass
+class ControlCommand:
+    """Actuator command in external percentage units plus diagnostic state."""
+
+    wheel_pct: float      # [0.0, 100.0], 50.0 = straight
+    speed_pct: float      # [0.0, 100.0], 0.0 = stopped
+    steering_norm: float  # [-1.0, 1.0]
+    throttle_norm: float  # [0.0, 1.0]
+    recovering: bool = False
+    emergency_stopped: bool = False
+
+
+class HybridController:
+    """Pure Pursuit + PID controller with EMA smoothing and lost-line recovery."""
+
+    def __init__(self, config: dict[str, Any] | None = None, config_path: str | Path = "config/control.yaml") -> None:
+        if config is None:
+            cfg_file = Path(config_path)
+            if cfg_file.exists():
+                with cfg_file.open("r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+            else:
+                config = {}
+
+        pp = config.get("pure_pursuit", {})
+        pid = config.get("pid", {})
+        ctrl = config.get("control", {})
+
+        self.wheelbase_m: float = float(pp.get("wheelbase_m", 0.11))
+        self.lookahead_min_m: float = float(pp.get("lookahead_min_m", 0.22))
+        self.lookahead_max_m: float = float(pp.get("lookahead_max_m", 0.55))
+        self.lookahead_speed_gain: float = float(pp.get("lookahead_speed_gain", 0.25))
+
+        self.kp: float = float(pid.get("kp", 1.15))
+        self.ki: float = float(pid.get("ki", 0.02))
+        self.kd: float = float(pid.get("kd", 0.18))
+        self.integral_limit: float = float(pid.get("integral_limit", 0.35))
+
+        self.steering_ema_alpha: float = float(ctrl.get("steering_ema_alpha", 0.45))
+        self.speed_ema_alpha: float = float(ctrl.get("speed_ema_alpha", 0.35))
+        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 75.0))
+        self.min_speed_pct: float = float(ctrl.get("min_speed_pct", 18.0))
+        self.steering_gain: float = float(ctrl.get("steering_gain", 1.0))
+        self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
+
+        self.lost_line_frames_threshold: int = int(ctrl.get("lost_line_frames_threshold", 5))
+        self.lost_line_crawl_speed_pct: float = float(ctrl.get("lost_line_crawl_speed_pct", 15.0))
+        self.min_confidence_threshold: float = float(ctrl.get("min_confidence_threshold", 0.20))
+
+        # Online tuner adjustments (bounded)
+        self.speed_multiplier: float = 1.0
+        self.lookahead_offset_m: float = 0.0
+
+        # Internal state
+        self._integral: float = 0.0
+        self._prev_error: float = 0.0
+        self._ema_steer: float = 0.0
+        self._ema_speed_pct: float = 0.0
+        self._last_valid_steer: float = 0.0
+        self._lost_frames: int = 0
+        self._emergency_stop: bool = False
+
+    def reset(self) -> None:
+        """Reset PID, EMA, and lost-line recovery memory."""
+        self._integral = 0.0
+        self._prev_error = 0.0
+        self._ema_steer = 0.0
+        self._ema_speed_pct = 0.0
+        self._last_valid_steer = 0.0
+        self._lost_frames = 0
+
+    def set_emergency_stop(self, active: bool) -> None:
+        """Engage or release the software emergency stop."""
+        self._emergency_stop = bool(active)
+        if self._emergency_stop:
+            self._ema_speed_pct = 0.0
+
+    def update_params(
+        self,
+        max_speed_cap_pct: float | None = None,
+        steering_gain: float | None = None,
+        speed_multiplier: float | None = None,
+        lookahead_offset_m: float | None = None,
+    ) -> None:
+        """Update tunable parameters safely at runtime."""
+        if max_speed_cap_pct is not None:
+            self.max_speed_cap_pct = float(np.clip(max_speed_cap_pct, 0.0, 100.0))
+        if steering_gain is not None:
+            self.steering_gain = float(np.clip(steering_gain, 0.2, 2.5))
+        if speed_multiplier is not None:
+            self.speed_multiplier = float(np.clip(speed_multiplier, 0.5, 1.3))
+        if lookahead_offset_m is not None:
+            self.lookahead_offset_m = float(np.clip(lookahead_offset_m, -0.15, 0.20))
+
+    @staticmethod
+    def steer_norm_to_pct(steer_norm: float) -> float:
+        """Map [-1.0, 1.0] steering to [0%, 100%] where 50% is dead center."""
+        clamped = float(np.clip(steer_norm, -1.0, 1.0))
+        return float(np.clip(50.0 + clamped * 50.0, 0.0, 100.0))
+
+    def compute(self, lane: LaneResult, dt: float = 1.0 / 30.0) -> ControlCommand:
+        """Compute steering (Wheel %) and throttle (Speed %) from LaneResult."""
+        if self._emergency_stop:
+            return ControlCommand(
+                wheel_pct=50.0,
+                speed_pct=0.0,
+                steering_norm=0.0,
+                throttle_norm=0.0,
+                recovering=False,
+                emergency_stopped=True,
+            )
+
+        dt_safe = max(1e-3, min(float(dt), 0.2))
+        lane_valid = lane.detected and lane.confidence >= self.min_confidence_threshold
+
+        if lane_valid:
+            self._lost_frames = 0
+
+            # 1. Pure Pursuit geometric steering component
+            speed_frac = self._ema_speed_pct / 100.0
+            lookahead = float(
+                np.clip(
+                    self.lookahead_min_m + self.lookahead_speed_gain * speed_frac + self.lookahead_offset_m,
+                    self.lookahead_min_m * 0.75,
+                    self.lookahead_max_m,
+                )
+            )
+            # Lateral target offset in meters (track half-width ~ 0.22 m on 1:24 mat)
+            target_y_m = lane.lateral_error * 0.22
+            alpha = math.atan2(target_y_m, lookahead)
+            pp_steer = math.atan2(2.0 * self.wheelbase_m * math.sin(alpha), lookahead)
+
+            # 2. PID refinement on lateral + heading error
+            combined_error = lane.lateral_error + 0.35 * lane.heading_error
+            self._integral = float(
+                np.clip(self._integral + combined_error * dt_safe, -self.integral_limit, self.integral_limit)
+            )
+            derivative = (combined_error - self._prev_error) / dt_safe
+            self._prev_error = combined_error
+
+            pid_steer = (
+                self.kp * combined_error
+                + self.ki * self._integral
+                + self.kd * derivative
+            )
+
+            raw_steer = (0.55 * pp_steer + 0.65 * pid_steer) * self.steering_gain
+            raw_steer = float(np.clip(raw_steer, -1.0, 1.0))
+
+            # EMA smoothing for steering
+            self._ema_steer = float(
+                np.clip(
+                    self.steering_ema_alpha * raw_steer + (1.0 - self.steering_ema_alpha) * self._ema_steer,
+                    -1.0,
+                    1.0,
+                )
+            )
+            if abs(self._ema_steer) > 0.04:
+                self._last_valid_steer = self._ema_steer
+
+            # 3. Curvature-based speed scheduling
+            effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
+            turn_severity = min(1.0, lane.curvature * self.curvature_speed_gain + 0.45 * abs(lane.lateral_error))
+            target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
+            target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
+
+            self._ema_speed_pct = float(
+                np.clip(
+                    self.speed_ema_alpha * target_speed_pct + (1.0 - self.speed_ema_alpha) * self._ema_speed_pct,
+                    0.0,
+                    100.0,
+                )
+            )
+            recovering = False
+        else:
+            # Lost-line tracking / recovery
+            self._lost_frames += 1
+            if self._lost_frames >= self.lost_line_frames_threshold:
+                # Hold last known turn direction at safe crawl speed
+                recovering = True
+                hold_steer = self._last_valid_steer if abs(self._last_valid_steer) > 0.05 else 0.0
+                self._ema_steer = float(np.clip(hold_steer, -1.0, 1.0))
+                crawl = min(self.lost_line_crawl_speed_pct, self.max_speed_cap_pct)
+                self._ema_speed_pct = float(np.clip(crawl, 0.0, 100.0))
+            else:
+                # Brief coasting through a dash gap using previous smoothed steering
+                recovering = False
+                self._ema_speed_pct = float(
+                    np.clip(self._ema_speed_pct * 0.92, self.min_speed_pct, self.max_speed_cap_pct)
+                )
+
+        wheel_pct = self.steer_norm_to_pct(self._ema_steer)
+        speed_pct = float(np.clip(self._ema_speed_pct, 0.0, 100.0))
+
+        return ControlCommand(
+            wheel_pct=wheel_pct,
+            speed_pct=speed_pct,
+            steering_norm=self._ema_steer,
+            throttle_norm=speed_pct / 100.0,
+            recovering=recovering,
+            emergency_stopped=False,
+        )
