@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous FPV RC Racer — Warm Daylight Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- Zone 1: Top Bar -->
+    <header class="topbar card">
+      <div class="brand">
+        <div class="brand-dot" id="status-dot"></div>
+        <div>
+          <h1>Autonomous FPV RC Racer</h1>
+          <p class="subtitle">Warm Daylight Racing Studio</p>
+        </div>
+      </div>
+
+      <div class="mode-switcher" role="group" aria-label="Operating Mode">
+        <button class="mode-btn active" data-mode="simulator">Simulator</button>
+        <button class="mode-btn" data-mode="video">Video</button>
+        <button class="mode-btn" data-mode="live">Live Car</button>
+      </div>
+
+      <button id="btn-estop" class="btn-estop" type="button">
+        EMERGENCY STOP
+      </button>
+    </header>
+
+    <!-- Zone 2: Large Center Stage -->
+    <main class="stage">
+      <section class="card stream-card">
+        <div class="card-header">
+          <h2>FPV Vision &amp; Trajectory Overlay</h2>
+          <span id="run-badge" class="badge badge-idle">PAUSED</span>
+        </div>
+        <div class="video-frame">
+          <img id="overlay-stream" src="/api/stream/overlay.mjpg" alt="FPV Overlay Stream" />
+        </div>
+        <div class="telemetry-strip">
+          <div class="metric">
+            <span class="metric-label">Wheel</span>
+            <span class="metric-value amber" id="val-wheel">50.0%</span>
+            <div class="steer-bar">
+              <div class="steer-center"></div>
+              <div class="steer-needle" id="steer-needle"></div>
+            </div>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Speed</span>
+            <span class="metric-value cobalt" id="val-speed">0.0%</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Confidence</span>
+            <span class="metric-value sage" id="val-conf">0.00</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Lap</span>
+            <span class="metric-value sage" id="val-lap">0</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Pipeline FPS</span>
+            <span class="metric-value" id="val-fps">0.0</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="card side-card">
+        <div class="card-header">
+          <h2>Track Mini-Map &amp; Source</h2>
+          <span id="tuner-badge" class="badge badge-sage">UCB Tuner Active</span>
+        </div>
+        <div class="minimap-frame">
+          <img id="minimap-stream" src="/api/stream/minimap.mjpg" alt="Simulator Mini-Map" />
+        </div>
+
+        <div class="source-controls">
+          <div class="field" id="layout-field">
+            <label for="select-layout">Simulator Track Layout</label>
+            <select id="select-layout">
+              <option value="standard">Standard Mat</option>
+              <option value="hairpins">Tight Hairpin Circuit</option>
+              <option value="chicane">High-Speed Chicane</option>
+            </select>
+          </div>
+
+          <div class="field hidden" id="video-field">
+            <label for="select-video">Sample FPV Video</label>
+            <select id="select-video"></select>
+          </div>
+
+          <div class="tuner-summary" id="tuner-summary">
+            Adaptive Multiplier: <strong>1.00x</strong> &middot; Lookahead: <strong>+0.00 m</strong>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Zone 3: Spacious Control Panel -->
+    <footer class="card control-panel">
+      <div class="action-buttons">
+        <button id="btn-start-pause" class="btn-primary" type="button">Start Autonomous</button>
+        <button id="btn-reset" class="btn-secondary" type="button">Reset</button>
+      </div>
+
+      <div class="sliders">
+        <div class="slider-group">
+          <div class="slider-label">
+            <label for="slider-speed">Max Speed Cap</label>
+            <span id="label-speed">75%</span>
+          </div>
+          <input id="slider-speed" type="range" min="15" max="100" step="1" value="75" />
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-label">
+            <label for="slider-steer">Steering Gain</label>
+            <span id="label-steer">1.00x</span>
+          </div>
+          <input id="slider-steer" type="range" min="0.4" max="2.0" step="0.05" value="1.0" />
+        </div>
+      </div>
+
+      <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
+        Download Race Logs (ZIP)
+      </a>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
