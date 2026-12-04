@@ -1,0 +1,113 @@
+"""End-to-end integration and lock-step CSV/video synchronization tests."""
+
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+import zipfile
+import cv2
+from fastapi.testclient import TestClient
+
+from src.main import app
+from src.pipeline import RacingPipeline
+
+
+def _count_video_frames(path: Path) -> int:
+    cap = cv2.VideoCapture(str(path))
+    assert cap.isOpened(), f"Failed to open {path}"
+    cnt = 0
+    while True:
+        ok, _ = cap.read()
+        if not ok:
+            break
+        cnt += 1
+    cap.release()
+    return cnt
+
+
+def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
+    """Run a full simulated lap and verify frame-exact original.mp4, overlay.mp4, and commands.csv."""
+    out_dir = tmp_path / "e2e_run"
+    pipe = RacingPipeline(output_dir=out_dir)
+
+    try:
+        completed_lap = False
+        for _ in range(750):  # up to 25 simulated seconds @ 30 FPS
+            snap = pipe.step_once(record=True, dt=1.0 / 30.0)
+            assert 0.0 <= snap.wheel_pct <= 100.0
+            assert 0.0 <= snap.speed_pct <= 100.0
+            if snap.lap_count >= 1:
+                completed_lap = True
+                break
+
+        assert completed_lap, "Vehicle did not complete a full simulated lap within 750 frames"
+
+        expected_frames = pipe.recorder.frame_count
+        assert expected_frames > 100
+
+        zip_path = pipe.export_logs_zip()
+        assert zip_path.exists()
+
+        orig_frames = _count_video_frames(out_dir / "original.mp4")
+        over_frames = _count_video_frames(out_dir / "overlay.mp4")
+        assert orig_frames == expected_frames
+        assert over_frames == expected_frames
+
+        with (out_dir / "commands.csv").open("r", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+
+        assert rows[0] == ["time", "frame", "wheel", "speed"]
+        data_rows = rows[1:]
+        assert len(data_rows) == expected_frames
+
+        prev_t = -1.0
+        for idx, row in enumerate(data_rows):
+            t = float(row[0])
+            frame_idx = int(row[1])
+            wheel = float(row[2])
+            speed = float(row[3])
+            assert frame_idx == idx
+            assert t > prev_t
+            prev_t = t
+            assert 0.0 <= wheel <= 100.0
+            assert 0.0 <= speed <= 100.0
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = set(zf.namelist())
+            assert {"original.mp4", "overlay.mp4", "commands.csv"}.issubset(names)
+    finally:
+        pipe.shutdown()
+
+
+def test_fastapi_endpoints_and_ui_serving() -> None:
+    """Verify Warm Daylight UI and core REST endpoints respond cleanly."""
+    with TestClient(app) as client:
+        r_home = client.get("/")
+        assert r_home.status_code == 200
+        assert "Warm Daylight Racing Studio" in r_home.text
+
+        r_status = client.get("/api/status")
+        assert r_status.status_code == 200
+        data = r_status.json()
+        assert data["mode"] in ("simulator", "video", "live")
+        assert "available_layouts" in data
+
+        r_mode = client.post("/api/mode", json={"mode": "video"})
+        assert r_mode.status_code == 200
+        assert r_mode.json()["mode"] == "video"
+
+        r_sim = client.post("/api/mode", json={"mode": "simulator", "layout": "hairpins"})
+        assert r_sim.status_code == 200
+        assert r_sim.json()["layout"] == "hairpins"
+
+        r_params = client.post("/api/params", json={"max_speed_cap_pct": 80.0, "steering_gain": 1.1})
+        assert r_params.status_code == 200
+        assert r_params.json()["max_speed_cap_pct"] == 80.0
+
+        r_estop = client.post("/api/estop", json={"active": True})
+        assert r_estop.status_code == 200
+        assert r_estop.json()["emergency_stopped"] is True
+
+        r_rel = client.post("/api/estop", json={"active": False})
+        assert r_rel.status_code == 200
+        assert r_rel.json()["emergency_stopped"] is False

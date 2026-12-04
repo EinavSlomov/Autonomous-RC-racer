@@ -74,6 +74,12 @@ class FPVSimulator:
     def available_layouts() -> list[str]:
         return ["standard", "hairpins", "chicane"]
 
+    @property
+    def lap_progress(self) -> float:
+        """Current normalized progress [0.0, 1.0) along the active track centerline."""
+        n = len(self._centerline_px)
+        return (self._last_idx / float(n)) if n > 0 else 0.0
+
     def set_layout(self, layout: str) -> None:
         """Switch track layout (`standard`, `hairpins`, `chicane`) and reset pose."""
         if layout not in ("standard", "hairpins", "chicane"):
