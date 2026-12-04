@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+data/sample_videos/*.mp4
+data/sample_videos/*.avi
+outputs/
