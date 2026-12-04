@@ -182,13 +182,16 @@ class HybridController:
             target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
 
-            self._ema_speed_pct = float(
-                np.clip(
-                    self.speed_ema_alpha * target_speed_pct + (1.0 - self.speed_ema_alpha) * self._ema_speed_pct,
-                    0.0,
-                    100.0,
+            if self._ema_speed_pct <= 0.0:
+                self._ema_speed_pct = target_speed_pct
+            else:
+                self._ema_speed_pct = float(
+                    np.clip(
+                        self.speed_ema_alpha * target_speed_pct + (1.0 - self.speed_ema_alpha) * self._ema_speed_pct,
+                        0.0,
+                        100.0,
+                    )
                 )
-            )
             recovering = False
         else:
             # Lost-line tracking / recovery

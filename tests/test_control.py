@@ -1,0 +1,127 @@
+"""Unit tests for HybridController bounds, lost-line recovery, and OnlineTuner."""
+
+from __future__ import annotations
+
+import pytest
+
+from src.control.hybrid_ctrl import HybridController
+from src.control.online_tuner import OnlineTuner
+from src.vision.lane_tracker import LaneResult
+
+
+def _lane(
+    detected: bool = True,
+    confidence: float = 0.9,
+    lateral_error: float = 0.0,
+    heading_error: float = 0.0,
+    curvature: float = 0.0,
+) -> LaneResult:
+    return LaneResult(
+        detected=detected,
+        confidence=confidence,
+        lateral_error=lateral_error,
+        heading_error=heading_error,
+        curvature=curvature,
+    )
+
+
+def test_neutral_steering_is_50_percent() -> None:
+    """Zero lateral/heading error must yield dead-center 50% Wheel."""
+    ctrl = HybridController()
+    cmd = ctrl.compute(_lane(lateral_error=0.0, heading_error=0.0))
+    assert cmd.wheel_pct == pytest.approx(50.0, abs=1e-3)
+    assert 0.0 <= cmd.speed_pct <= ctrl.max_speed_cap_pct
+
+
+def test_steering_direction_and_clamping() -> None:
+    """Positive lateral error steers right (>50%), negative steers left (<50%), clamped to [0, 100]."""
+    ctrl = HybridController()
+    right_cmd = ctrl.compute(_lane(lateral_error=0.8, heading_error=0.3))
+    assert 50.0 < right_cmd.wheel_pct <= 100.0
+
+    ctrl.reset()
+    left_cmd = ctrl.compute(_lane(lateral_error=-0.8, heading_error=-0.3))
+    assert 0.0 <= left_cmd.wheel_pct < 50.0
+
+    # Extreme gain must still clamp strictly to [0, 100]
+    ctrl.update_params(steering_gain=2.5)
+    for _ in range(15):
+        extreme = ctrl.compute(_lane(lateral_error=10.0, heading_error=5.0))
+    assert 0.0 <= extreme.wheel_pct <= 100.0
+    assert 0.0 <= extreme.speed_pct <= 100.0
+
+
+def test_curvature_based_speed_scheduling() -> None:
+    """Sharp turns must produce lower target speed than straightaways."""
+    ctrl_straight = HybridController()
+    for _ in range(20):
+        straight_cmd = ctrl_straight.compute(_lane(lateral_error=0.0, curvature=0.0))
+
+    ctrl_turn = HybridController()
+    for _ in range(20):
+        turn_cmd = ctrl_turn.compute(_lane(lateral_error=0.6, curvature=0.85))
+
+    assert straight_cmd.speed_pct > turn_cmd.speed_pct
+    assert turn_cmd.speed_pct >= ctrl_turn.min_speed_pct - 1e-3
+
+
+def test_lost_line_recovery_holds_last_turn_at_crawl_speed() -> None:
+    """After N lost frames, controller enters recovery, holds turn direction, and crawls."""
+    ctrl = HybridController()
+    # Establish a clear right-turn memory
+    for _ in range(6):
+        ctrl.compute(_lane(lateral_error=0.7, heading_error=0.25))
+
+    # Lose lane for threshold frames
+    cmd = None
+    for _ in range(ctrl.lost_line_frames_threshold):
+        cmd = ctrl.compute(_lane(detected=False, confidence=0.0))
+
+    assert cmd is not None
+    assert cmd.recovering is True
+    assert cmd.wheel_pct > 52.0  # held right turn
+    assert cmd.speed_pct == pytest.approx(ctrl.lost_line_crawl_speed_pct, abs=1e-3)
+
+    # Re-acquiring the lane exits recovery
+    recovered = ctrl.compute(_lane(detected=True, confidence=0.95, lateral_error=0.0))
+    assert recovered.recovering is False
+
+
+def test_emergency_stop_overrides_all_commands() -> None:
+    """Emergency stop must immediately force Wheel=50% and Speed=0%."""
+    ctrl = HybridController()
+    ctrl.compute(_lane(lateral_error=0.5))
+    ctrl.set_emergency_stop(True)
+    cmd = ctrl.compute(_lane(lateral_error=0.9))
+    assert cmd.emergency_stopped is True
+    assert cmd.wheel_pct == 50.0
+    assert cmd.speed_pct == 0.0
+
+
+def test_online_tuner_safety_bounds_and_ucb_selection() -> None:
+    """OnlineTuner arms must stay within safety bounds and prefer high-reward arms."""
+    tuner = OnlineTuner(
+        config={
+            "enabled": True,
+            "ucb_exploration": 0.4,
+            "speed_multipliers": [0.4, 0.9, 1.0, 1.5],  # out-of-bounds values must be clamped
+            "lookahead_offsets_m": [-0.5, 0.0, 0.5],     # out-of-bounds values must be clamped
+            "min_speed_multiplier_bound": 0.75,
+            "max_speed_multiplier_bound": 1.15,
+        }
+    )
+
+    for arm in tuner.arms:
+        assert 0.75 <= arm.speed_multiplier <= 1.15
+        assert -0.10 <= arm.lookahead_offset_m <= 0.15
+
+    # Simulate lap outcomes: arm 1 gets high reward, others get low reward
+    for i in range(len(tuner.arms)):
+        idx, _ = tuner.select_arm()
+        if idx == 1:
+            tuner.record_lap_outcome(idx, mean_abs_lateral_error=0.05, off_track_ratio=0.0, mean_speed_pct=70.0)
+        else:
+            tuner.record_lap_outcome(idx, mean_abs_lateral_error=0.75, off_track_ratio=0.4, mean_speed_pct=40.0)
+
+    best = tuner.best_arm()
+    assert best == tuner.arms[1]
