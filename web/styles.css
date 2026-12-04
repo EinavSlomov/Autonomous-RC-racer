@@ -531,15 +531,21 @@ input[type="range"] {
   background: #FFFDF9;
 }
 
-.qr-url-input {
-  width: 100%;
+.qr-copy-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
   margin-top: 8px;
+}
+
+.qr-url-input {
+  flex: 1;
   padding: 10px 12px;
   border-radius: 8px;
   border: 1.5px solid var(--border-sand);
   background: var(--bg-cream);
   color: var(--text-main);
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   font-weight: 700;
   text-align: center;
 }

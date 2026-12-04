@@ -32,7 +32,7 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
 
     try:
         completed_lap = False
-        for _ in range(750):  # up to 25 simulated seconds @ 30 FPS
+        for _ in range(1350):  # up to 45 simulated seconds @ 30 FPS for official_mat
             snap = pipe.step_once(record=True, dt=1.0 / 30.0)
             assert 0.0 <= snap.wheel_pct <= 100.0
             assert 0.0 <= snap.speed_pct <= 100.0
@@ -40,7 +40,7 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
                 completed_lap = True
                 break
 
-        assert completed_lap, "Vehicle did not complete a full simulated lap within 750 frames"
+        assert completed_lap, "Vehicle did not complete a full simulated lap within 1350 frames"
 
         expected_frames = pipe.recorder.frame_count
         assert expected_frames > 100
@@ -129,3 +129,9 @@ def test_fastapi_endpoints_and_ui_serving() -> None:
         r_ai = client.post("/api/drive-mode", json={"drive_mode": "autonomous"})
         assert r_ai.status_code == 200
         assert r_ai.json()["drive_mode"] == "autonomous"
+
+        # Verify source switching across all 3 modes (video, live, simulator)
+        for mode_name in ("video", "live", "simulator"):
+            r_m = client.post("/api/mode", json={"mode": mode_name})
+            assert r_m.status_code == 200
+            assert r_m.json()["mode"] == mode_name

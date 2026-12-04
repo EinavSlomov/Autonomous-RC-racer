@@ -2,11 +2,13 @@
 
 Features:
 - Kinematic Bicycle Model parameterized for a 1:24 RC car.
-- Default `official_mat` layout modeling a long main straight with checkered
-  start/finish line, pit-lane apron, yellow markings, and tight inner S-curves,
-  alongside `hairpins` and `chicane`.
-- Rich top-down mini-map with textured green infield and turning-wheel RC sprite.
-- Rich 2.5D perspective FPV camera feed with front-bumper HUD.
+- Default `official_mat` layout reconstructing the vertical rectangular racing mat:
+  Left Main Straight (Northbound) with checkered Start/Finish -> Top-Right Hook
+  & Hairpin -> Upper-Middle Straight (yellow markings) -> Central Tight S-Bend ->
+  Lower Parking Apron (`P`) & East Waterway Straight -> Bottom Straight.
+- Rich top-down mini-map with infield islands, trees, tire barriers, `P` parking bay,
+  east waterway, turning-wheel RC car sprite, and lookahead target indicator.
+- Rich 2.5D perspective FPV camera feed with subtle front-bumper HUD.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ class SimState:
     layout: str
 
 
-def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 40) -> np.ndarray:
+def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 44) -> np.ndarray:
     """Interpolate a smooth closed C1 Catmull-Rom spline through 2D waypoints."""
     n = len(waypoints)
     pts: list[np.ndarray] = []
@@ -63,19 +65,19 @@ def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 40) -> np.
 class FPVSimulator:
     """2.5D kinematic FPV track simulator with perspective camera and mini-map."""
 
-    MAT_W_PX = 1400
-    MAT_H_PX = 1000
-    PX_PER_M = 200.0  # 1 px = 5 mm -> 7.0m x 5.0m mat
-    TRACK_HALF_WIDTH_PX = 56  # ~0.56 m full track width
+    MAT_W_PX = 1050
+    MAT_H_PX = 1400
+    PX_PER_M = 200.0  # 1 px = 5 mm -> 5.25m x 7.0m vertical rectangular mat
+    TRACK_HALF_WIDTH_PX = 54
     FPV_W = 848
     FPV_H = 478
-    MINIMAP_W = 350
-    MINIMAP_H = 250
+    MINIMAP_W = 285
+    MINIMAP_H = 380
 
     def __init__(self, layout: str = "official_mat", wheelbase_m: float = 0.11) -> None:
         self.wheelbase_m = wheelbase_m
-        self.max_steer_rad = math.radians(28.0)
-        self.max_speed_mps = 2.2
+        self.max_steer_rad = math.radians(36.0)
+        self.max_speed_mps = 2.6
 
         self._mat_img: np.ndarray = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
         self._minimap_base: np.ndarray = np.zeros((self.MINIMAP_H, self.MINIMAP_W, 3), dtype=np.uint8)
@@ -117,9 +119,9 @@ class FPVSimulator:
         self.reset()
 
     def reset(self) -> None:
-        """Reset vehicle to start/finish line facing forward along the track."""
+        """Reset vehicle to Start/Finish line facing Northbound along Left Main Straight."""
         p0 = self._centerline_px[0]
-        p1 = self._centerline_px[3]
+        p1 = self._centerline_px[4]
         self.x_m = float(p0[0] / self.PX_PER_M)
         self.y_m = float(p0[1] / self.PX_PER_M)
         self.yaw_rad = math.atan2(float(p1[1] - p0[1]), float(p1[0] - p0[0]))
@@ -134,24 +136,40 @@ class FPVSimulator:
     def _generate_track_centerline(self, layout: TrackLayout) -> np.ndarray:
         """Generate a smooth, closed 2D track centerline in pixel coordinates."""
         if layout == "official_mat":
-            # Proportioned to match the assignment's indoor racing mat:
-            # long main straight, sweeping Turn 1, gentle back-section S-curves, and hairpin return
+            # Exact clockwise loop on vertical rectangular mat:
+            # 1. Left Main Straight (Northbound through Start/Finish at y~680)
+            # 2. Top-Right Hook & 180-deg Hairpin into Upper-Middle Straight
+            # 3. Central Tight S-Bend around infield islands
+            # 4. Lower Parking Apron (`P`) & East Waterway Straight -> Bottom Straight
             waypoints = np.float32([
-                [640, 835],   # Start/Finish on main straight (heading right)
-                [990, 835],   # End of main straight
-                [1220, 745],  # Turn 1 entry
-                [1245, 505],  # Right sweeper
-                [1125, 240],  # Top-right corner
-                [885, 200],   # Back straight entry
-                [740, 325],   # Inner S-curve 1
-                [585, 215],   # Inner S-curve 2
-                [435, 375],   # Inner switchback
-                [245, 250],   # Top-left corner
-                [175, 485],   # Left sweeper
-                [225, 760],   # Final corner onto main straight
-                [420, 835],   # Main straight entry
+                [160, 740],   # Start/Finish on Left Main Straight (heading North / -y)
+                [160, 500],   # Northbound upper straight
+                [160, 250],   # Approaching top-left corner
+                [215, 145],   # Top-left 90-deg right turn
+                [460, 145],   # Top straight eastbound
+                [765, 145],   # Approaching top-right corner
+                [885, 195],   # Top-right 90-deg right turn southbound
+                [905, 320],   # Short eastbound-to-southbound hook
+                [830, 425],   # Smooth 180-deg hairpin westbound
+                [530, 435],   # Upper-middle horizontal straight (yellow stripes)
+                [370, 465],   # Curve southbound into central S-bend
+                [355, 575],   # Central S-bend entry
+                [465, 645],   # Central S-bend eastbound
+                [700, 665],   # Central S-bend east apex
+                [730, 775],   # Central S-bend southbound return
+                [580, 825],   # Westbound around infield island
+                [405, 860],   # Curve southbound past island
+                [395, 975],   # Turn eastbound above parking zone
+                [530, 1020],  # Straight above lower infield
+                [765, 1035],  # Around gray diagonal `P` Parking Zone
+                [865, 1135],  # East Waterway straight (southbound)
+                [855, 1265],  # Bottom-right 90-deg right turn
+                [650, 1295],  # Bottom straight westbound
+                [300, 1295],  # Bottom straight approach
+                [175, 1235],  # Bottom-left 90-deg right turn northbound
+                [160, 1030],  # Rejoining Left Main Straight
             ])
-            return _catmull_rom_closed(waypoints, samples_per_seg=56)
+            return _catmull_rom_closed(waypoints, samples_per_seg=36)
 
         n_pts = 720
         t = np.linspace(0.0, 2.0 * math.pi, n_pts, endpoint=False)
@@ -159,19 +177,55 @@ class FPVSimulator:
         cy = self.MAT_H_PX * 0.5
 
         if layout == "hairpins":
-            rx = self.MAT_W_PX * 0.33
-            ry = self.MAT_H_PX * 0.32
-            xs = cx + rx * np.cos(t) + 125.0 * np.cos(3.0 * t) - 40.0 * np.sin(2.0 * t)
-            ys = cy + ry * np.sin(t) - 95.0 * np.sin(3.0 * t) + 35.0 * np.cos(2.0 * t)
+            rx = self.MAT_W_PX * 0.34
+            ry = self.MAT_H_PX * 0.36
+            xs = cx + rx * np.cos(t) + 95.0 * np.cos(3.0 * t) - 35.0 * np.sin(2.0 * t)
+            ys = cy + ry * np.sin(t) - 120.0 * np.sin(3.0 * t) + 40.0 * np.cos(2.0 * t)
         else:  # chicane
-            rx = self.MAT_W_PX * 0.36
-            ry = self.MAT_H_PX * 0.27
-            xs = cx + rx * np.cos(t) + 55.0 * np.sin(4.0 * t)
-            ys = cy + ry * np.sin(t) + 95.0 * np.sin(2.0 * t)
+            rx = self.MAT_W_PX * 0.35
+            ry = self.MAT_H_PX * 0.34
+            xs = cx + rx * np.cos(t) + 60.0 * np.sin(4.0 * t)
+            ys = cy + ry * np.sin(t) + 115.0 * np.sin(2.0 * t)
 
-        xs = np.clip(xs, 130.0, self.MAT_W_PX - 130.0)
-        ys = np.clip(ys, 130.0, self.MAT_H_PX - 130.0)
+        xs = np.clip(xs, 120.0, self.MAT_W_PX - 120.0)
+        ys = np.clip(ys, 120.0, self.MAT_H_PX - 120.0)
         return np.stack([xs, ys], axis=1).astype(np.float32)
+
+    def _draw_mat_details(self, mat: np.ndarray) -> None:
+        """Add official mat infield features: waterway, parking bay, yellow stripes, trees, barriers."""
+        # Far-right blue water channel (East Waterway) with muted bank border
+        cv2.rectangle(mat, (self.MAT_W_PX - 70, 0), (self.MAT_W_PX, self.MAT_H_PX), (175, 125, 55), -1)
+        cv2.line(mat, (self.MAT_W_PX - 70, 0), (self.MAT_W_PX - 70, self.MAT_H_PX), (115, 125, 105), 3)
+        for wy in range(40, self.MAT_H_PX, 70):
+            cv2.line(mat, (self.MAT_W_PX - 60, wy), (self.MAT_W_PX - 24, wy + 24), (215, 165, 95), 2, cv2.LINE_AA)
+
+        # Diagonal gray Parking Zone (`P`) on lower-right infield
+        park_pts = np.array([[565, 1095], [755, 1095], [735, 1220], [545, 1220]], dtype=np.int32)
+        cv2.fillPoly(mat, [park_pts], (128, 128, 134))
+        cv2.polylines(mat, [park_pts], isClosed=True, color=(238, 238, 238), thickness=4, lineType=cv2.LINE_AA)
+        for slot_x in (610, 665):
+            cv2.line(mat, (slot_x, 1105), (slot_x - 12, 1212), (235, 235, 235), 3, lineType=cv2.LINE_AA)
+        cv2.putText(mat, "P", (692, 1175), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (245, 245, 245), 4, cv2.LINE_AA)
+
+        # Decorative green & orange infield trees + tire barriers on infield islands
+        trees = [
+            (315, 285, 26, (52, 132, 62)),
+            (545, 285, 22, (42, 115, 210)),  # orange-amber autumn tree (BGR)
+            (635, 290, 24, (52, 132, 62)),
+            (535, 535, 24, (52, 132, 62)),
+            (565, 730, 22, (42, 115, 210)),
+            (295, 1135, 26, (52, 132, 62)),
+            (385, 1165, 20, (42, 115, 210)),
+        ]
+        for tx, ty, tr, tcol in trees:
+            cv2.circle(mat, (tx + 4, ty + 4), tr, (52, 78, 48), -1, lineType=cv2.LINE_AA)
+            cv2.circle(mat, (tx, ty), tr, tcol, -1, lineType=cv2.LINE_AA)
+            cv2.circle(mat, (tx - 5, ty - 5), tr // 3, (95, 165, 95), -1, lineType=cv2.LINE_AA)
+
+        # Tire barriers along hairpins / islands
+        for bx, by in ((755, 310), (775, 330), (630, 540), (655, 540), (265, 900), (265, 930)):
+            cv2.circle(mat, (bx, by), 11, (32, 32, 35), -1, lineType=cv2.LINE_AA)
+            cv2.circle(mat, (bx, by), 5, (215, 215, 215), 2, lineType=cv2.LINE_AA)
 
     def _render_mat(self) -> None:
         """Pre-render the 2D racing mat, or load custom `data/track_map.png` if provided."""
@@ -185,24 +239,21 @@ class FPVSimulator:
 
         # 1. Textured sage-green infield turf
         mat = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
-        mat[:, :] = (76, 114, 72)
-        for stripe_x in range(0, self.MAT_W_PX, 80):
-            cv2.rectangle(mat, (stripe_x, 0), (stripe_x + 40, self.MAT_H_PX), (82, 122, 78), -1)
+        mat[:, :] = (76, 116, 72)
+        for stripe_y in range(0, self.MAT_H_PX, 80):
+            cv2.rectangle(mat, (0, stripe_y), (self.MAT_W_PX, stripe_y + 40), (82, 124, 78), -1)
 
         rng = np.random.default_rng(42)
         turf_noise = rng.integers(-6, 7, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
         mat = np.clip(mat.astype(np.int16) + turf_noise, 0, 255).astype(np.uint8)
 
+        if self.layout == "official_mat":
+            self._draw_mat_details(mat)
+
         pts = self._centerline_px.astype(np.int32)
         n = len(pts)
 
-        # 2. Pit-lane apron on official_mat main straight
-        if self.layout == "official_mat":
-            pit_pts = np.array([[470, 745], [910, 745], [880, 790], [500, 790]], dtype=np.int32)
-            cv2.fillPoly(mat, [pit_pts], (56, 56, 60))
-            cv2.line(mat, (485, 765), (895, 765), (0, 215, 245), 4, lineType=cv2.LINE_AA)
-
-        # 3. Alternating red/white curbs along track border
+        # 2. Alternating red/white curbs along track border
         curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 22
         seg_len = 9
         for i in range(0, n, seg_len):
@@ -211,7 +262,7 @@ class FPVSimulator:
             color = (35, 35, 205) if is_red else (238, 238, 238)
             cv2.line(mat, tuple(pts[i]), tuple(pts[j]), color, curb_thickness, lineType=cv2.LINE_AA)
 
-        # 4. Dark asphalt track surface
+        # 3. Dark asphalt track surface
         cv2.polylines(
             mat,
             [pts.reshape(-1, 1, 2)],
@@ -221,11 +272,12 @@ class FPVSimulator:
             lineType=cv2.LINE_AA,
         )
 
-        # 5. Subtle yellow outer edge accents near main straight for official_mat
+        # 4. Yellow transverse road markings on upper-middle straight (official_mat)
         if self.layout == "official_mat":
-            cv2.line(mat, (430, 882), (960, 882), (0, 210, 240), 3, lineType=cv2.LINE_AA)
+            for yx in range(490, 670, 26):
+                cv2.line(mat, (yx, 405), (yx, 465), (0, 215, 245), 5, lineType=cv2.LINE_AA)
 
-        # 6. Dashed white centerline
+        # 5. Dashed white centerline
         dash_period = 12
         dash_on = 7
         for i in range(0, n, dash_period):
@@ -241,7 +293,7 @@ class FPVSimulator:
                     lineType=cv2.LINE_AA,
                 )
 
-        # 7. Checkered Start/Finish line
+        # 6. Checkered Start/Finish line at pts[0]
         p0 = pts[0]
         p1 = pts[2]
         tangent = p1 - p0
@@ -323,10 +375,10 @@ class FPVSimulator:
         rx = -fy
         ry = fx
 
-        near_d = 28.0
-        far_d = 250.0
-        near_hw = 105.0
-        far_hw = 225.0
+        near_d = 26.0
+        far_d = 180.0
+        near_hw = 100.0
+        far_hw = 190.0
 
         src_mat = np.float32([
             [cx + far_d * fx - far_hw * rx, cy + far_d * fy - far_hw * ry],
@@ -350,7 +402,7 @@ class FPVSimulator:
             (self.FPV_W, self.FPV_H),
             flags=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(76, 114, 72),
+            borderValue=(76, 116, 72),
         )
 
         # Warm daylight studio horizon above horizon_y (isolated by ROI)
@@ -358,11 +410,11 @@ class FPVSimulator:
         cv2.rectangle(frame, (0, int(horizon_y * 0.62)), (self.FPV_W, horizon_y), (145, 136, 124), -1)
         cv2.line(frame, (0, horizon_y), (self.FPV_W, horizon_y), (95, 92, 86), 2)
 
-        # Subtle RC car front bumper / hood silhouette at bottom 16 px (safe for lane detection)
+        # Subtle RC car front bumper / hood silhouette at bottom 14 px
         bumper = np.array([
             [int(self.FPV_W * 0.30), self.FPV_H],
-            [int(self.FPV_W * 0.36), self.FPV_H - 14],
-            [int(self.FPV_W * 0.64), self.FPV_H - 14],
+            [int(self.FPV_W * 0.36), self.FPV_H - 13],
+            [int(self.FPV_W * 0.64), self.FPV_H - 13],
             [int(self.FPV_W * 0.70), self.FPV_H],
         ], dtype=np.int32)
         cv2.fillPoly(frame, [bumper], (32, 34, 40))
@@ -371,10 +423,18 @@ class FPVSimulator:
         return frame
 
     def render_minimap(self) -> np.ndarray:
-        """Render the top-down mini-map with an RC car sprite featuring turning front wheels."""
+        """Render the top-down mini-map with RC car sprite, turning wheels, and lookahead dot."""
         mini = self._minimap_base.copy()
         sx = self.MINIMAP_W / float(self.MAT_W_PX)
         sy = self.MINIMAP_H / float(self.MAT_H_PX)
+
+        # Lookahead target indicator ~18 waypoints ahead along centerline
+        n_pts = len(self._centerline_px)
+        if n_pts > 0:
+            la_pt = self._centerline_px[(self._last_idx + 18) % n_pts]
+            lx = int(round(la_pt[0] * sx))
+            ly = int(round(la_pt[1] * sy))
+            cv2.circle(mini, (lx, ly), 5, (0, 215, 255), 2, lineType=cv2.LINE_AA)
 
         cx = self.x_m * self.PX_PER_M * sx
         cy = self.y_m * self.PX_PER_M * sy
@@ -387,7 +447,7 @@ class FPVSimulator:
                 int(round(cy + lx * sin_y + ly * cos_y)),
             )
 
-        # Draw 4 wheels (front two rotate with self.steer_rad)
+        # 4 wheels (front two rotate with self.steer_rad)
         wheel_positions = [(-7.0, -5.5, 0.0), (-7.0, 5.5, 0.0), (6.5, -5.5, self.steer_rad), (6.5, 5.5, self.steer_rad)]
         for wx, wy, w_ang in wheel_positions:
             w_cos = math.cos(self.yaw_rad + w_ang)
@@ -398,7 +458,6 @@ class FPVSimulator:
             p_b = (int(round(wcx + 3.0 * w_cos)), int(round(wcy + 3.0 * w_sin)))
             cv2.line(mini, p_a, p_b, (20, 20, 22), 3, lineType=cv2.LINE_AA)
 
-        # Car chassis body (cobalt blue BGR) & windshield
         body_pts = np.array([
             to_world(10.0, -4.2),
             to_world(10.0, 4.2),
@@ -416,7 +475,7 @@ class FPVSimulator:
         ], dtype=np.int32)
         cv2.fillPoly(mini, [windshield], (40, 44, 52))
 
-        label = f"Layout: {self.layout} | Lap {self.lap_count}"
+        label = f"{self.layout} | Lap {self.lap_count}"
         cv2.putText(mini, label, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (20, 20, 20), 2, cv2.LINE_AA)
         cv2.putText(mini, label, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (250, 250, 250), 1, cv2.LINE_AA)
         return mini

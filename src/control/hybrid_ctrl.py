@@ -84,7 +84,7 @@ class HybridController:
         self.steering_gain: float = float(ctrl.get("steering_gain", 1.0))
         self.steering_expo: float = float(ctrl.get("steering_expo", 0.55))
         self.steering_deadzone: float = float(ctrl.get("steering_deadzone", 0.03))
-        self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 2.8))
+        self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 4.5))
         self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
 
         self.lost_line_frames_threshold: int = int(ctrl.get("lost_line_frames_threshold", 5))
@@ -192,7 +192,9 @@ class HybridController:
             )
 
             raw_steer = (0.55 * pp_steer + 0.65 * pid_steer) * self.steering_gain
-            expo_steer = apply_steering_expo(raw_steer, expo=self.steering_expo, deadzone=self.steering_deadzone)
+            # Apply gentle deadband + mild expo in Autonomous AI so tight hairpins retain full authority
+            ai_expo = min(0.20, self.steering_expo * 0.35)
+            expo_steer = apply_steering_expo(raw_steer, expo=ai_expo, deadzone=self.steering_deadzone)
 
             # EMA + slew-rate smoothing for progressive, non-jerky steering
             ema_target = float(
@@ -208,9 +210,9 @@ class HybridController:
             if abs(self._ema_steer) > 0.04:
                 self._last_valid_steer = self._ema_steer
 
-            # 3. Curvature-based speed scheduling
+            # 3. Curvature-based speed scheduling (slow proactively on sharp turns)
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
-            turn_severity = min(1.0, lane.curvature * self.curvature_speed_gain + 0.45 * abs(lane.lateral_error))
+            turn_severity = min(1.0, lane.curvature * self.curvature_speed_gain + 0.85 * abs(lane.lateral_error) + 0.45 * abs(self._ema_steer))
             target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
 

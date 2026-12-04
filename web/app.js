@@ -51,6 +51,7 @@ const el = {
   qrContainer: document.getElementById("qr-container"),
   qrUrlText: document.getElementById("qr-url-text"),
   qrUrlLink: document.getElementById("qr-url-link"),
+  btnCopyUrl: document.getElementById("btn-copy-url"),
 };
 
 async function postJson(url, body = {}) {
@@ -232,6 +233,18 @@ el.btnCloseQr.addEventListener("click", () => el.qrModal.classList.add("hidden")
 el.qrModal.addEventListener("click", (evt) => {
   if (evt.target === el.qrModal) el.qrModal.classList.add("hidden");
 });
+if (el.btnCopyUrl) {
+  el.btnCopyUrl.addEventListener("click", async () => {
+    const text = el.qrUrlText ? el.qrUrlText.value : el.qrUrlLink.href;
+    try {
+      await navigator.clipboard.writeText(text);
+      el.btnCopyUrl.textContent = "Copied!";
+      setTimeout(() => { el.btnCopyUrl.textContent = "Copy Link"; }, 1500);
+    } catch (_) {
+      if (el.qrUrlText) el.qrUrlText.select();
+    }
+  });
+}
 
 // Manual Drive: Touch Steering Wheel + Spring-Back Auto-Centering + WASD + Gyro
 function updateWheelVisual() {
@@ -295,9 +308,15 @@ el.pedalBtns.forEach((btn) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") {
+    e.preventDefault();
+    postJson("/api/estop", { active: !state.emergencyStopped });
+    return;
+  }
   if (state.driveMode !== "manual") return;
   const k = e.key.toLowerCase();
   if (["w", "s", "a", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+    e.preventDefault();
     state.keysDown.add(k);
     if (k === "w" || k === "arrowup") ensureManualRunning();
   }

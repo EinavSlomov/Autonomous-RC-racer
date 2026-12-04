@@ -50,7 +50,13 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [3/3] Starting server on http://localhost:8000 ...
+echo [3/3] Checking port 8000 and starting server on http://localhost:8000 ...
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8000 " ^| findstr "LISTENING" 2^>nul') do (
+    tasklist /FI "PID eq %%p" /FI "IMAGENAME eq python.exe" 2>nul | findstr /I "python.exe" >nul && (
+        echo       Stopping stale Python server on port 8000 ^(PID %%p^)...
+        taskkill /PID %%p /F >nul 2>&1
+    )
+)
 for /f "delims=" %%i in ('"venv\Scripts\python.exe" -c "from src.main import _get_lan_ip; print(_get_lan_ip())" 2^>nul') do set "LAN_IP=%%i"
 if not "%LAN_IP%"=="" echo       Mobile URL (LAN): http://%LAN_IP%:8000
 echo Press Ctrl+C in this window to stop the server.
