@@ -46,12 +46,10 @@ wifi_car:
 `WiFiCarDriver` sends JSON payloads `{"wheel": <0..100>, "speed": <0..100>}` (where `wheel: 50.0` is straight) over UDP or HTTP POST. Switch the UI mode to **Live Car** to drive with the live camera stream.
 
 ## 60-Second Simulator Benchmark
-Measured on `Standard Mat` (`1800` frames at `30 Hz` simulated time, `848x478` FPV resolution):
-- **Laps Completed:** `4`
-- **Off-Track Frames:** `0 / 1800`
-- **Throughput:** `264.7 FPS` (`6.80 s` wall-clock for 60 s simulated)
-- **Vision Latency:** `1.29 ms` mean (`1.57 ms` p95) — well under the `20 ms` NFR-01 target
-- **Online UCB Tuner:** `4` laps tuned automatically
+Measured across all 3 simulator layouts (`1800` frames at `30 Hz` simulated time, `848x478` FPV resolution):
+- **`official_mat`:** `2.89` laps (`0` respawns, `25 / 1800` off-track = `1.39%`, `179.4 FPS`, `2.29 ms` mean vision latency)
+- **`hairpins`:** `3.86` laps (`5` respawns, `85 / 1800` off-track = `4.72%`, `190.8 FPS`, `2.17 ms` mean vision latency)
+- **`chicane`:** `5.79` laps (`0` respawns, `0 / 1800` off-track = `0.00%`, `195.4 FPS`, `2.11 ms` mean vision latency)
 
 ## Running Tests
 ```bash

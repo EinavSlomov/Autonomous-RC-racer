@@ -6,7 +6,7 @@ vision:
   roi_bottom_ratio: 0.52
 
   # Perspective-matched Trapezoidal Lateral Mask before BEV warp
-  trapezoid_top_width_ratio: 0.54
+  trapezoid_top_width_ratio: 0.68
   trapezoid_bottom_width_ratio: 0.92
 
   # High-contrast Grayscale + CLAHE + Adaptive Thresholding
@@ -14,7 +14,7 @@ vision:
   clahe_tile_grid_size: 8
   white_min_threshold: 165
   min_contrast_delta: 30.0
-  max_lateral_jump_px: 65.0
+  max_lateral_jump_px: 52.0
 
   # Adaptive white dashed centerline HSV bounds (kept for compatibility)
   white_hsv_low: [0, 0, 175]
@@ -27,7 +27,7 @@ vision:
   red_hsv_high_2: [180, 255, 255]
 
   # Temporal EMA smoothing factor for detected centerline coefficients (0..1)
-  centerline_ema_alpha: 0.35
+  centerline_ema_alpha: 0.55
 
   # Minimum pixel count to consider a valid lane detection
   min_lane_pixels: 45
@@ -38,35 +38,37 @@ vision:
 
 pure_pursuit:
   wheelbase_m: 0.11
-  lookahead_min_m: 0.22
+  lookahead_min_m: 0.16
   lookahead_max_m: 0.55
-  lookahead_speed_gain: 0.25
+  lookahead_speed_gain: 0.18
 
 pid:
-  kp: 1.15
+  kp: 1.35
   ki: 0.02
-  kd: 0.18
+  kd: 0.22
   integral_limit: 0.35
 
 control:
   # Steering and throttle smoothing (0..1, higher = more responsive, lower = smoother)
-  steering_ema_alpha: 0.45
+  steering_ema_alpha: 0.62
   speed_ema_alpha: 0.35
 
   # Global safety caps (0..100%)
-  max_speed_cap_pct: 75.0
-  min_speed_pct: 18.0
-  steering_gain: 1.0
+  max_speed_cap_pct: 84.0
+  min_speed_pct: 21.0
+  steering_gain: 1.15
   steering_expo: 0.55
   steering_deadzone: 0.03
-  steering_slew_rate_per_sec: 4.5
+  steering_slew_rate_per_sec: 8.0
 
   # Curvature-based speed reduction & Championship Racing-Line
-  curvature_speed_gain: 1.6
-  apex_bias_ratio: 0.14
+  curvature_speed_gain: 1.25
+  apex_bias_ratio: 0.08
   apex_curvature_threshold: 0.18
-  entry_decel_gain: 0.35
-  exit_accel_boost: 0.45
+  apex_hairpin_curvature_cutoff: 0.45
+  entry_decel_gain: 0.55
+  exit_accel_boost: 0.20
+  exit_steer_deflection_max: 0.35
   straight_deadband_curvature: 0.10
   straight_deadband_steer: 0.04
 

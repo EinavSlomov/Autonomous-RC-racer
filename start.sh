@@ -50,4 +50,4 @@ echo
     fi
 ) &
 
-exec python -m uvicorn src.main:app --host 0.0.0.0 --port 8000
+exec python -m uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src --reload-dir config --reload-dir web

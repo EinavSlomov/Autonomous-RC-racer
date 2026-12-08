@@ -51,13 +51,13 @@ class LaneTracker:
                 config = {}
 
         self.roi_bottom_ratio: float = float(config.get("roi_bottom_ratio", 0.52))
-        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.54))
+        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.68))
         self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.92))
         self.clahe_clip_limit: float = float(config.get("clahe_clip_limit", 2.5))
         self.clahe_tile_grid_size: int = int(config.get("clahe_tile_grid_size", 8))
         self.white_min_threshold: float = float(config.get("white_min_threshold", 165.0))
         self.min_contrast_delta: float = float(config.get("min_contrast_delta", 30.0))
-        self.max_lateral_jump_px: float = float(config.get("max_lateral_jump_px", 65.0))
+        self.max_lateral_jump_px: float = float(config.get("max_lateral_jump_px", 52.0))
 
         self.white_hsv_low = np.array(config.get("white_hsv_low", [0, 0, 175]), dtype=np.uint8)
         self.white_hsv_high = np.array(config.get("white_hsv_high", [180, 65, 255]), dtype=np.uint8)
@@ -162,14 +162,19 @@ class LaneTracker:
         red_mask = cv2.bitwise_or(red_1, red_2)
         return cv2.morphologyEx(red_mask, cv2.MORPH_OPEN, self._morph_kernel)
 
-    def _filter_contours_by_continuity(self, corridor: np.ndarray) -> np.ndarray:
-        """Keep candidate white components consistent with the previous tracked centerline."""
+    def _filter_contours_by_continuity(
+        self,
+        corridor: np.ndarray,
+        bev_gray: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Keep candidate white components on dark asphalt consistent with previous centerline."""
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(corridor, connectivity=8)
         if num_labels <= 1:
             return corridor
 
         min_area = 12
-        valid_labels: list[int] = []
+        asphalt_candidates: list[int] = []
+        fallback_candidates: list[int] = []
         has_prev = self._ema_poly is not None and self._jump_reject_streak < 4
         if has_prev:
             assert self._ema_poly is not None
@@ -179,17 +184,37 @@ class LaneTracker:
             area = int(stats[lbl, cv2.CC_STAT_AREA])
             if area < min_area:
                 continue
+            cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
             if has_prev:
-                cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
                 prev_x = a * (cy ** 2) + b * cy + c
                 if abs(cx - prev_x) > self.max_lateral_jump_px:
                     continue
-            valid_labels.append(lbl)
+
+            # Prefer components flanked by dark asphalt on BOTH sides (rejects side curbs)
+            is_asphalt_flanked = True
+            if bev_gray is not None:
+                iy = int(np.clip(round(cy), 0, self.BEV_H - 1))
+                lx = int(max(0, round(cx) - 14))
+                rx = int(min(self.BEV_W - 1, round(cx) + 14))
+                if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > 95:
+                    is_asphalt_flanked = False
+
+            if is_asphalt_flanked:
+                asphalt_candidates.append(lbl)
+            else:
+                fallback_candidates.append(lbl)
+
+        asphalt_area = sum(int(stats[lbl, cv2.CC_STAT_AREA]) for lbl in asphalt_candidates)
+        valid_labels = (
+            asphalt_candidates
+            if asphalt_area >= self.min_lane_pixels
+            else (asphalt_candidates + fallback_candidates)
+        )
 
         if not valid_labels:
             if has_prev:
                 self._jump_reject_streak += 1
-                if self._jump_reject_streak >= 4:
+                if self._jump_reject_streak >= 6:
                     # Allow clean re-acquisition if the track genuinely shifted sharply
                     self._ema_poly = None
             return np.zeros_like(corridor)
@@ -205,15 +230,16 @@ class LaneTracker:
         white_mask: np.ndarray,
         roi_bgr: np.ndarray | None = None,
         m_fwd: np.ndarray | None = None,
+        bev_gray: np.ndarray | None = None,
     ) -> tuple[np.ndarray | None, float, bool]:
         """Fit a degree-2 polynomial x = a*y^2 + b*y + c in BEV coordinates."""
         # Focus white centerline search on central corridor to reject side white curbs
         corridor = white_mask.copy()
-        margin = int(self.BEV_W * 0.14)
+        margin = int(self.BEV_W * 0.08)
         corridor[:, :margin] = 0
         corridor[:, self.BEV_W - margin :] = 0
 
-        corridor = self._filter_contours_by_continuity(corridor)
+        corridor = self._filter_contours_by_continuity(corridor, bev_gray=bev_gray)
         ys_w, xs_w = np.where(corridor > 0)
         used_curb_fallback = False
 
@@ -225,7 +251,8 @@ class LaneTracker:
             deg = 2 if y_span >= self.BEV_H * 0.25 else 1
             coeffs = np.polyfit(pts_y, pts_x, deg)
             if deg == 1:
-                coeffs = np.array([0.0, coeffs[0], coeffs[1]], dtype=np.float64)
+                prev_a = float(self._ema_poly[0]) * 0.7 if self._ema_poly is not None else 0.0
+                coeffs = np.array([prev_a, coeffs[0], coeffs[1]], dtype=np.float64)
             return coeffs, max(0.35, pixel_score), used_curb_fallback
 
         # Fallback: estimate centerline from red/white curb boundaries
@@ -289,7 +316,9 @@ class LaneTracker:
 
         bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
         white_mask = self._extract_white_mask_gray(bev_gray)
-        raw_poly, confidence, used_curb = self._fit_centerline_bev(white_mask, roi_bgr=roi, m_fwd=m_fwd)
+        raw_poly, confidence, used_curb = self._fit_centerline_bev(
+            white_mask, roi_bgr=roi, m_fwd=m_fwd, bev_gray=bev_gray
+        )
 
         detected = raw_poly is not None
         if detected and raw_poly is not None:
@@ -323,9 +352,12 @@ class LaneTracker:
         assert poly is not None
         a, b, c = float(poly[0]), float(poly[1]), float(poly[2])
 
-        # Evaluate at lookahead row (45% down BEV)
+        # Evaluate lateral error blending lookahead (45%) and near-bumper (72%) for tight turns
         y_eval = self.BEV_H * 0.45
-        x_eval = a * (y_eval ** 2) + b * y_eval + c
+        y_near = self.BEV_H * 0.72
+        x_far = a * (y_eval ** 2) + b * y_eval + c
+        x_near = a * (y_near ** 2) + b * y_near + c
+        x_eval = 0.55 * x_far + 0.45 * x_near
         lateral_error = float(np.clip((x_eval - self.BEV_W * 0.5) / (self.BEV_W * 0.5), -1.0, 1.0))
 
         # Heading error: dx/dy (negative because y increases downward in image)
@@ -359,6 +391,32 @@ class LaneTracker:
             process_time_ms=elapsed_ms,
         )
 
+    @staticmethod
+    def _draw_dashed_line(
+        img: np.ndarray,
+        pt1: tuple[int, int],
+        pt2: tuple[int, int],
+        color: tuple[int, int, int],
+        thickness: int = 1,
+        dash_len: int = 12,
+        gap_len: int = 8,
+    ) -> None:
+        """Draw a subtle dashed line segment between two points."""
+        dx = pt2[0] - pt1[0]
+        dy = pt2[1] - pt1[1]
+        dist = float(np.hypot(dx, dy))
+        if dist < 1.0:
+            return
+        ux, uy = dx / dist, dy / dist
+        step = dash_len + gap_len
+        pos = 0.0
+        while pos < dist:
+            end_pos = min(dist, pos + dash_len)
+            p_a = (int(round(pt1[0] + ux * pos)), int(round(pt1[1] + uy * pos)))
+            p_b = (int(round(pt1[0] + ux * end_pos)), int(round(pt1[1] + uy * end_pos)))
+            cv2.line(img, p_a, p_b, color, thickness, lineType=cv2.LINE_AA)
+            pos += step
+
     def draw_overlay(
         self,
         frame: np.ndarray,
@@ -366,8 +424,23 @@ class LaneTracker:
         wheel_pct: float = 50.0,
         speed_pct: float = 0.0,
     ) -> np.ndarray:
-        """Render yellow centerline trajectory and green Wheel/Speed telemetry onto a copy of frame."""
+        """Render trapezoidal ROI guide, yellow centerline, and green telemetry onto a copy of frame."""
         out = frame.copy()
+        height, width = out.shape[:2]
+
+        # Subtle dashed cyan-amber border showing active Trapezoidal ROI
+        roi_top_y = result.roi_top_y if result.roi_top_y > 0 else int(round(height * (1.0 - self.roi_bottom_ratio)))
+        top_half = 0.5 * float(np.clip(self.trapezoid_top_width_ratio, 0.2, 0.98))
+        bot_half = 0.5 * float(np.clip(self.trapezoid_bottom_width_ratio, 0.4, 1.0))
+        trap_pts = [
+            (int(round(width * (0.5 - top_half))), roi_top_y),
+            (int(round(width * (0.5 + top_half))), roi_top_y),
+            (int(round(width * (0.5 + bot_half))), height - 1),
+            (int(round(width * (0.5 - bot_half))), height - 1),
+        ]
+        roi_guide_color = (185, 175, 65)  # muted cyan-amber BGR
+        for i in range(4):
+            self._draw_dashed_line(out, trap_pts[i], trap_pts[(i + 1) % 4], roi_guide_color, thickness=1)
 
         # Draw smooth yellow centerline trajectory (BGR: (0, 230, 255))
         if len(result.centerline_points) >= 2:

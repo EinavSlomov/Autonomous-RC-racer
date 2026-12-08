@@ -147,16 +147,24 @@ def test_apex_racing_line_and_straight_deadband() -> None:
         straight_cmd = ctrl.compute(_lane(lateral_error=0.015, heading_error=0.005, curvature=0.0))
     assert straight_cmd.wheel_pct == pytest.approx(50.0, abs=1e-3)
 
-    # Corner with apex bias should steer further inward than apex_bias_ratio=0
+    # Medium corner with apex bias should steer further inward than apex_bias_ratio=0
     ctrl_apex = HybridController()
-    ctrl_apex.update_params(apex_bias_ratio=0.18)
+    ctrl_apex.update_params(apex_bias_ratio=0.08)
     ctrl_no_apex = HybridController()
     ctrl_no_apex.update_params(apex_bias_ratio=0.0)
 
     for _ in range(8):
-        cmd_apex = ctrl_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.75))
-        cmd_no_apex = ctrl_no_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.75))
+        cmd_apex = ctrl_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.35))
+        cmd_no_apex = ctrl_no_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.35))
     assert cmd_apex.wheel_pct > cmd_no_apex.wheel_pct
+
+    # Tight 180-deg hairpin (curvature > 0.45) disables apex inward bias for safety
+    ctrl_apex.reset()
+    ctrl_no_apex.reset()
+    for _ in range(8):
+        hp_apex = ctrl_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.75))
+        hp_no_apex = ctrl_no_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.75))
+    assert hp_apex.wheel_pct == pytest.approx(hp_no_apex.wheel_pct, abs=1e-4)
 
 
 def test_asymmetric_corner_speed_exit_boost() -> None:

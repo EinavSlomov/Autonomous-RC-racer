@@ -1,0 +1,12 @@
+{
+  "total_pulls": 0,
+  "intra_lap_updates": 0,
+  "current_arm_idx": 0,
+  "best_speed_multiplier": 1.0,
+  "best_lookahead_offset_m": 0.0,
+  "best_apex_bias_ratio": 0.08,
+  "live_speed_multiplier": 1.0,
+  "live_lookahead_offset_m": 0.0,
+  "counts": [],
+  "values": []
+}

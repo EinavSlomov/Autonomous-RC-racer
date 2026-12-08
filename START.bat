@@ -65,7 +65,7 @@ echo.
 REM Open default browser shortly after server starts
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:8000"
 
-"venv\Scripts\python.exe" -m uvicorn src.main:app --host 0.0.0.0 --port 8000
+"venv\Scripts\python.exe" -m uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src --reload-dir config --reload-dir web
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] Server exited with an error.

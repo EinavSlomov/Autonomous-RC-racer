@@ -22,7 +22,7 @@ class TunerArm:
 
     speed_multiplier: float
     lookahead_offset_m: float
-    apex_bias_ratio: float = 0.14
+    apex_bias_ratio: float = 0.08
 
 
 class OnlineTuner:
@@ -55,7 +55,7 @@ class OnlineTuner:
         self.min_speed_bound: float = float(config.get("min_speed_multiplier_bound", 0.75))
         self.max_speed_bound: float = float(config.get("max_speed_multiplier_bound", 1.15))
         self.min_apex_bound: float = 0.0
-        self.max_apex_bound: float = 0.20
+        self.max_apex_bound: float = 0.08
 
         raw_speeds = config.get("speed_multipliers", [0.85, 0.95, 1.0, 1.08, 1.15])
         raw_lookaheads = config.get("lookahead_offsets_m", [-0.05, 0.0, 0.05, 0.10])

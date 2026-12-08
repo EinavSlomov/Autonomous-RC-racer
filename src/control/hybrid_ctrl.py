@@ -87,11 +87,13 @@ class HybridController:
         self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 4.5))
         self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
 
-        # Championship racing-line & asymmetric corner speed profile
-        self.apex_bias_ratio: float = float(np.clip(ctrl.get("apex_bias_ratio", 0.14), 0.0, 0.20))
+        # Championship racing-line & asymmetric corner speed profile (hairpin-safe)
+        self.apex_bias_ratio: float = float(np.clip(ctrl.get("apex_bias_ratio", 0.08), 0.0, 0.08))
         self.apex_curvature_threshold: float = float(ctrl.get("apex_curvature_threshold", 0.18))
-        self.entry_decel_gain: float = float(ctrl.get("entry_decel_gain", 0.35))
-        self.exit_accel_boost: float = float(ctrl.get("exit_accel_boost", 0.45))
+        self.apex_hairpin_curvature_cutoff: float = float(ctrl.get("apex_hairpin_curvature_cutoff", 0.45))
+        self.entry_decel_gain: float = float(ctrl.get("entry_decel_gain", 0.55))
+        self.exit_accel_boost: float = float(ctrl.get("exit_accel_boost", 0.20))
+        self.exit_steer_deflection_max: float = float(ctrl.get("exit_steer_deflection_max", 0.35))
         self.straight_deadband_curvature: float = float(ctrl.get("straight_deadband_curvature", 0.10))
         self.straight_deadband_steer: float = float(ctrl.get("straight_deadband_steer", 0.04))
 
@@ -164,7 +166,7 @@ class HybridController:
         if lookahead_offset_m is not None:
             self.lookahead_offset_m = float(np.clip(lookahead_offset_m, -0.15, 0.20))
         if apex_bias_ratio is not None:
-            self.apex_bias_ratio = float(np.clip(apex_bias_ratio, 0.0, 0.20))
+            self.apex_bias_ratio = float(np.clip(apex_bias_ratio, 0.0, 0.08))
 
     @staticmethod
     def steer_norm_to_pct(steer_norm: float) -> float:
@@ -214,11 +216,14 @@ class HybridController:
                 )
             )
             effective_lat_error = lane.lateral_error
-            if lane.curvature > self.apex_curvature_threshold and self.apex_bias_ratio > 0.0:
+            if (
+                self.apex_curvature_threshold < lane.curvature <= self.apex_hairpin_curvature_cutoff
+                and self.apex_bias_ratio > 0.0
+            ):
                 apex_strength = min(
                     1.0,
                     (lane.curvature - self.apex_curvature_threshold)
-                    / max(0.1, 1.0 - self.apex_curvature_threshold),
+                    / max(0.1, self.apex_hairpin_curvature_cutoff - self.apex_curvature_threshold),
                 )
                 turn_dir = math.tanh(lane.heading_error * 4.0)
                 apex_offset = apex_strength * self.apex_bias_ratio * turn_dir
@@ -285,8 +290,8 @@ class HybridController:
                 # Corner entry: curvature increasing -> decelerate proactively
                 turn_severity = min(1.0, base_severity + self.entry_decel_gain * min(1.0, delta_kappa * 10.0))
                 eff_speed_alpha = self.speed_ema_alpha
-            elif delta_kappa < -0.004:
-                # Past apex: curvature decreasing -> mid-corner exit acceleration boost
+            elif delta_kappa < -0.004 and abs(self._ema_steer) < self.exit_steer_deflection_max:
+                # Past apex and steering unwinding (<35% deflection): mid-corner exit boost
                 exit_scale = max(0.35, 1.0 - self.exit_accel_boost * min(1.0, abs(delta_kappa) * 15.0))
                 turn_severity = min(1.0, base_severity * exit_scale)
                 eff_speed_alpha = min(0.75, self.speed_ema_alpha * 1.45)
@@ -296,6 +301,10 @@ class HybridController:
 
             target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
+
+            # Decelerate decisively when entering a turn
+            if target_speed_pct < self._ema_speed_pct:
+                eff_speed_alpha = max(eff_speed_alpha, 0.70)
 
             if self._ema_speed_pct <= 0.0:
                 self._ema_speed_pct = target_speed_pct
