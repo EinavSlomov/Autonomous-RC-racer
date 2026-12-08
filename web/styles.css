@@ -329,11 +329,76 @@ body {
   border-color: #86EFAC;
 }
 
-.manual-grid {
+.manual-console-grid {
   display: grid;
-  grid-template-columns: 1fr 1.2fr;
+  grid-template-columns: 1fr 1fr;
   gap: 24px;
+  align-items: stretch;
+}
+
+.card-sub {
+  background: var(--bg-cream);
+  border: 1.5px solid var(--border-sand);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.console-readout {
+  font-weight: 800;
+  color: var(--primary-cobalt);
+  font-variant-numeric: tabular-nums;
+}
+
+.throttle-steps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.step-btn {
+  min-height: 46px;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.steer-console-row {
+  display: flex;
   align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+
+.steer-tap-btn {
+  width: 58px;
+  height: 76px;
+  font-size: 1.4rem;
+  font-weight: 800;
+  border-radius: 12px;
+  user-select: none;
+  touch-action: none;
+}
+
+.run-summary-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-color: #86EFAC;
+  background: #F0FDF4;
+}
+
+.summary-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.summary-metrics-text {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-main);
 }
 
 .wheel-zone {
@@ -564,7 +629,7 @@ input[type="range"] {
   .stage { grid-template-columns: 1fr; }
   .control-panel { grid-template-columns: 1fr; gap: 16px; }
   .sliders { grid-template-columns: 1fr; gap: 12px; }
-  .manual-grid { grid-template-columns: 1fr; }
+  .manual-console-grid { grid-template-columns: 1fr; }
   .telemetry-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 

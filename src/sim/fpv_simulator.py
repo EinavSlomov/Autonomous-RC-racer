@@ -98,8 +98,10 @@ class FPVSimulator:
         self.off_track = False
         self.lateral_distance_m = 0.0
         self.respawn_count = 0
+        self.wrong_way_count = 0
         self.penalty_time_s = 0.0
         self._stall_timer_s = 0.0
+        self._wrong_way_frames = 0
 
         self.set_layout(layout)
 
@@ -139,8 +141,10 @@ class FPVSimulator:
         self.off_track = False
         self.lateral_distance_m = 0.0
         self.respawn_count = 0
+        self.wrong_way_count = 0
         self.penalty_time_s = 0.0
         self._stall_timer_s = 0.0
+        self._wrong_way_frames = 0
 
     def _generate_track_centerline(self, layout: TrackLayout) -> np.ndarray:
         """Generate a smooth, closed 2D track centerline in pixel coordinates."""
@@ -186,18 +190,18 @@ class FPVSimulator:
         cy = self.MAT_H_PX * 0.5
 
         if layout == "hairpins":
-            rx = self.MAT_W_PX * 0.34
-            ry = self.MAT_H_PX * 0.36
-            xs = cx + rx * np.cos(t) + 95.0 * np.cos(3.0 * t) - 35.0 * np.sin(2.0 * t)
-            ys = cy + ry * np.sin(t) - 120.0 * np.sin(3.0 * t) + 40.0 * np.cos(2.0 * t)
+            rx = self.MAT_W_PX * 0.29
+            ry = self.MAT_H_PX * 0.31
+            xs = cx + rx * np.cos(t) + 70.0 * np.cos(3.0 * t) - 25.0 * np.sin(2.0 * t)
+            ys = cy + ry * np.sin(t) - 85.0 * np.sin(3.0 * t) + 30.0 * np.cos(2.0 * t)
         else:  # chicane
             rx = self.MAT_W_PX * 0.35
             ry = self.MAT_H_PX * 0.34
             xs = cx + rx * np.cos(t) + 60.0 * np.sin(4.0 * t)
             ys = cy + ry * np.sin(t) + 115.0 * np.sin(2.0 * t)
 
-        xs = np.clip(xs, 120.0, self.MAT_W_PX - 120.0)
-        ys = np.clip(ys, 120.0, self.MAT_H_PX - 120.0)
+        xs = np.clip(xs, 125.0, self.MAT_W_PX - 125.0)
+        ys = np.clip(ys, 125.0, self.MAT_H_PX - 125.0)
         return np.stack([xs, ys], axis=1).astype(np.float32)
 
     def _draw_mat_details(self, mat: np.ndarray) -> None:
@@ -360,35 +364,50 @@ class FPVSimulator:
         self.lateral_distance_m = min_dist_px / self.PX_PER_M
         self.off_track = min_dist_px > (self.TRACK_HALF_WIDTH_PX + 12)
 
+        # Wrong-way guard: dot product between car forward vector and track tangent
+        n_pts = len(self._centerline_px)
+        p_cur = self._centerline_px[nearest_idx]
+        p_fwd_t = self._centerline_px[(nearest_idx + 1) % n_pts]
+        tx = float(p_fwd_t[0] - p_cur[0])
+        ty = float(p_fwd_t[1] - p_cur[1])
+        t_norm = math.hypot(tx, ty) + 1e-6
+        dot_fwd = math.cos(self.yaw_rad) * (tx / t_norm) + math.sin(self.yaw_rad) * (ty / t_norm)
+        if dot_fwd < -0.25:
+            self._wrong_way_frames += 1
+        else:
+            self._wrong_way_frames = 0
+        wrong_way_triggered = self._wrong_way_frames > 15
+
         # Anti-spinout / loop-stall guard (> 2.5s off-track or stuck in max-steer loop)
         if self.off_track or (abs(steer_norm) >= 0.92 and nearest_idx == self._last_idx):
             self._stall_timer_s += dt_safe
         else:
             self._stall_timer_s = max(0.0, self._stall_timer_s - dt_safe * 0.5)
 
-        if out_of_bounds or self._stall_timer_s >= 2.5:
-            n_pts = len(self._centerline_px)
-            fwd_idx = (nearest_idx + 6) % n_pts
-            next_idx = (fwd_idx + 3) % n_pts
-            p_fwd = self._centerline_px[fwd_idx]
-            p_next = self._centerline_px[next_idx]
-            self.x_m = float(p_fwd[0] / self.PX_PER_M)
-            self.y_m = float(p_fwd[1] / self.PX_PER_M)
-            self.yaw_rad = math.atan2(float(p_next[1] - p_fwd[1]), float(p_next[0] - p_fwd[0]))
+        if out_of_bounds or self._stall_timer_s >= 2.5 or wrong_way_triggered:
+            wp_i = nearest_idx % n_pts
+            p_i = self._centerline_px[wp_i]
+            p_next = self._centerline_px[(wp_i + 1) % n_pts]
+            self.x_m = float(p_i[0] / self.PX_PER_M)
+            self.y_m = float(p_i[1] / self.PX_PER_M)
+            self.yaw_rad = math.atan2(float(p_next[1] - p_i[1]), float(p_next[0] - p_i[0]))
             self.steer_rad = 0.0
             self.speed_mps = min(self.speed_mps, 0.8)
             self._stall_timer_s = 0.0
+            self._wrong_way_frames = 0
             self.off_track = False
             self.lateral_distance_m = 0.0
-            nearest_idx = fwd_idx
+            nearest_idx = wp_i
             self.respawn_count += 1
+            if wrong_way_triggered:
+                self.wrong_way_count += 1
             self.penalty_time_s += 2.0
             logger.warning(
-                "Sim safe respawn #%d on %s (out_of_bounds=%s) -> +2.0s penalty (total=%.1fs)",
+                "Sim forward-aligned respawn #%d on %s (out_of_bounds=%s, wrong_way=%s) -> +2.0s penalty",
                 self.respawn_count,
                 self.layout,
                 out_of_bounds,
-                self.penalty_time_s,
+                wrong_way_triggered,
             )
 
         n_pts = len(self._centerline_px)

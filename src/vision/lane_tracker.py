@@ -78,6 +78,8 @@ class LaneTracker:
         self._trapezoid_mask_cache: dict[tuple[int, int], np.ndarray] = {}
         self._ema_poly: np.ndarray | None = None
         self._jump_reject_streak: int = 0
+        self._total_frames: int = 0
+        self._detected_frames: int = 0
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         self._clahe = cv2.createCLAHE(
             clipLimit=self.clahe_clip_limit,
@@ -85,9 +87,11 @@ class LaneTracker:
         )
 
     def reset(self) -> None:
-        """Reset temporal EMA smoothing state."""
+        """Reset temporal EMA smoothing state and cumulative lane lock stats."""
         self._ema_poly = None
         self._jump_reject_streak = 0
+        self._total_frames = 0
+        self._detected_frames = 0
 
     def _get_trapezoid_mask(self, width: int, roi_h: int) -> np.ndarray:
         """Return cached perspective-matched trapezoidal binary mask for the cropped ROI."""
@@ -321,6 +325,9 @@ class LaneTracker:
         )
 
         detected = raw_poly is not None
+        self._total_frames += 1
+        if detected:
+            self._detected_frames += 1
         if detected and raw_poly is not None:
             # Clamp polynomial coefficients to prevent wild extrapolation
             a, b, c = float(raw_poly[0]), float(raw_poly[1]), float(raw_poly[2])
@@ -423,24 +430,24 @@ class LaneTracker:
         result: LaneResult,
         wheel_pct: float = 50.0,
         speed_pct: float = 0.0,
+        recovering: bool = False,
     ) -> np.ndarray:
-        """Render trapezoidal ROI guide, yellow centerline, and green telemetry onto a copy of frame."""
+        """Render trapezoidal ROI polygon, yellow centerline, and live demo HUD onto a copy of frame."""
         out = frame.copy()
         height, width = out.shape[:2]
 
-        # Subtle dashed cyan-amber border showing active Trapezoidal ROI
+        # True 4-point Trapezoid ROI polygon matching the perception mask
         roi_top_y = result.roi_top_y if result.roi_top_y > 0 else int(round(height * (1.0 - self.roi_bottom_ratio)))
         top_half = 0.5 * float(np.clip(self.trapezoid_top_width_ratio, 0.2, 0.98))
         bot_half = 0.5 * float(np.clip(self.trapezoid_bottom_width_ratio, 0.4, 1.0))
-        trap_pts = [
-            (int(round(width * (0.5 - top_half))), roi_top_y),
-            (int(round(width * (0.5 + top_half))), roi_top_y),
-            (int(round(width * (0.5 + bot_half))), height - 1),
-            (int(round(width * (0.5 - bot_half))), height - 1),
-        ]
-        roi_guide_color = (185, 175, 65)  # muted cyan-amber BGR
-        for i in range(4):
-            self._draw_dashed_line(out, trap_pts[i], trap_pts[(i + 1) % 4], roi_guide_color, thickness=1)
+        trap_pts = np.array([
+            [int(round(width * (0.5 - top_half))), roi_top_y],
+            [int(round(width * (0.5 + top_half))), roi_top_y],
+            [int(round(width * (0.5 + bot_half))), height - 1],
+            [int(round(width * (0.5 - bot_half))), height - 1],
+        ], dtype=np.int32).reshape(-1, 1, 2)
+        roi_guide_color = (200, 185, 50)  # muted cyan-amber BGR
+        cv2.polylines(out, [trap_pts], isClosed=True, color=roi_guide_color, thickness=1, lineType=cv2.LINE_AA)
 
         # Draw smooth yellow centerline trajectory (BGR: (0, 230, 255))
         if len(result.centerline_points) >= 2:
@@ -464,16 +471,32 @@ class LaneTracker:
                 lineType=cv2.LINE_AA,
             )
 
-        # Crisp green telemetry text with dark shadow for indoor lighting legibility
-        wheel_text = f"Wheel: {wheel_pct:5.1f}%"
-        speed_text = f"Speed: {speed_pct:5.1f}%"
+        # Crisp Demo HUD with dark shadow for indoor lighting legibility
+        if wheel_pct >= 52.0:
+            wheel_dir = "RIGHT"
+        elif wheel_pct <= 48.0:
+            wheel_dir = "LEFT"
+        else:
+            wheel_dir = "STRAIGHT"
+
+        lane_lock_pct = (100.0 * self._detected_frames / self._total_frames) if self._total_frames > 0 else 0.0
+        is_recovery = recovering or not result.detected
+        status_text = "STATUS: RECOVERY" if is_recovery else "STATUS: TRACKING OK"
+        status_color = (0, 175, 255) if is_recovery else self.overlay_text_color
+
+        hud_lines = [
+            (f"Wheel: {wheel_pct:5.1f}% ({wheel_dir})", self.overlay_text_color),
+            (f"Speed: {speed_pct:5.1f}%", self.overlay_text_color),
+            (status_text, status_color),
+            (f"Lane Lock: {lane_lock_pct:5.1f}% | Vision: {result.process_time_ms:4.1f} ms", (235, 235, 235)),
+        ]
         font = cv2.FONT_HERSHEY_SIMPLEX
-        scale = 0.75
+        scale = 0.62
         thickness = 2
 
-        for idx, text in enumerate((wheel_text, speed_text)):
-            org = (18, 34 + idx * 32)
+        for idx, (text, color) in enumerate(hud_lines):
+            org = (16, 28 + idx * 26)
             cv2.putText(out, text, (org[0] + 1, org[1] + 1), font, scale, (15, 15, 15), thickness + 2, cv2.LINE_AA)
-            cv2.putText(out, text, org, font, scale, self.overlay_text_color, thickness, cv2.LINE_AA)
+            cv2.putText(out, text, org, font, scale, color, thickness, cv2.LINE_AA)
 
         return out

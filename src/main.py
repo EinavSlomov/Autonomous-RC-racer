@@ -240,6 +240,14 @@ async def download_logs() -> FileResponse:
     )
 
 
+@app.get("/api/summary/report", response_class=HTMLResponse)
+async def get_summary_report() -> HTMLResponse:
+    if pipeline.recorder.frame_count > 0:
+        report_path = pipeline.recorder.write_demo_summary()
+        return HTMLResponse(report_path.read_text(encoding="utf-8"))
+    return HTMLResponse("<h1>No run recorded yet</h1><p>Start and pause a run first to generate DEMO_SUMMARY.html.</p>")
+
+
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(websocket: WebSocket) -> None:
     await websocket.accept()

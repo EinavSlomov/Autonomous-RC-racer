@@ -205,6 +205,7 @@ class RacingPipeline:
                 apex_bias_ratio=self.tuner.live_apex_bias_ratio,
             )
         self._last_lap_seen = 0
+        self._last_respawn_seen = 0
         self._lap_lat_errs: list[float] = []
         self._lap_speeds: list[float] = []
         self._lap_off_track = 0
@@ -290,6 +291,11 @@ class RacingPipeline:
                 self._source = FPVSimulatorSource(self.simulator)
                 self._driver = SimCarDriver(self.simulator)
             elif mode == "video":
+                self._drive_mode = "autonomous"
+                self._manual_wheel_norm = 0.0
+                self._manual_throttle_norm = 0.0
+                self._manual_steer_smoothed = 0.0
+                self._telemetry.drive_mode = "autonomous"
                 if video_name:
                     candidate = self.sample_dir / video_name
                     if candidate.exists():
@@ -309,6 +315,7 @@ class RacingPipeline:
 
             self.recorder.fps = self._source.fps
             self._last_lap_seen = 0
+            self._last_respawn_seen = 0
             self._lap_lat_errs.clear()
             self._lap_speeds.clear()
             self._lap_off_track = 0
@@ -355,6 +362,8 @@ class RacingPipeline:
         if dm not in ("autonomous", "manual"):
             raise ValueError(f"Unsupported drive_mode: {drive_mode}")
         with self._lock:
+            if self._mode == "video":
+                dm = "autonomous"
             self._drive_mode = dm
             self._manual_wheel_norm = 0.0
             self._manual_throttle_norm = 0.0
@@ -385,6 +394,8 @@ class RacingPipeline:
             self._running = False
             self._telemetry.running = False
             self._driver.emergency_stop()
+            if self.recorder.frame_count > 0:
+                self.recorder.write_demo_summary()
 
     def emergency_stop(self, active: bool = True) -> None:
         """Engage or release Emergency Stop."""
@@ -465,10 +476,25 @@ class RacingPipeline:
             self._driver.send_command(cmd.wheel_pct, cmd.speed_pct)
             if isinstance(self._driver, SimCarDriver):
                 self._driver.step_simulation(dt=step_dt)
+                if self.simulator.respawn_count > self._last_respawn_seen:
+                    self._last_respawn_seen = self.simulator.respawn_count
+                    self.controller.reset()
+                    self.tracker.reset()
 
-            overlay = self.tracker.draw_overlay(frame, lane, cmd.wheel_pct, cmd.speed_pct)
+            overlay = self.tracker.draw_overlay(
+                frame, lane, cmd.wheel_pct, cmd.speed_pct, recovering=cmd.recovering
+            )
             if record:
-                self.recorder.record_frame(frame, overlay, cmd.wheel_pct, cmd.speed_pct)
+                self.recorder.record_frame(
+                    frame,
+                    overlay,
+                    cmd.wheel_pct,
+                    cmd.speed_pct,
+                    vision_ms=lane.process_time_ms,
+                    lane_detected=lane.detected,
+                    off_track=(self.simulator.off_track if self._mode == "simulator" else False),
+                    lap_count=(self.simulator.lap_count if self._mode == "simulator" else 0),
+                )
 
             # Online tuner: intra-lap (every 45 frames) + inter-lap updates
             if self._mode == "simulator":
@@ -579,6 +605,11 @@ class RacingPipeline:
             data["steering_expo"] = self.controller.steering_expo
             data["available_videos"] = self.list_sample_videos()
             data["available_layouts"] = FPVSimulator.available_layouts()
+            data["run_summary"] = (
+                self.recorder.get_summary_stats()
+                if self.recorder.frame_count > 0
+                else None
+            )
             return data
 
     def get_overlay_jpeg(self) -> bytes:

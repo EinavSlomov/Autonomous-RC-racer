@@ -74,7 +74,9 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
 
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = set(zf.namelist())
-            assert {"original.mp4", "overlay.mp4", "commands.csv"}.issubset(names)
+            assert {"original.mp4", "overlay.mp4", "commands.csv", "DEMO_SUMMARY.html"}.issubset(names)
+            summary_html = zf.read("DEMO_SUMMARY.html").decode("utf-8")
+            assert "Demo Readiness Scorecard" in summary_html
     finally:
         pipe.shutdown()
 
@@ -141,6 +143,17 @@ def test_fastapi_endpoints_and_ui_serving() -> None:
         assert r_tuner_reset.status_code == 200
         assert r_tuner_reset.json()["tuner"]["total_laps_tuned"] == 0
 
+        # Switching to Video mode forces drive_mode back to autonomous
+        client.post("/api/mode", json={"mode": "simulator"})
+        client.post("/api/drive-mode", json={"drive_mode": "manual"})
+        r_vid_auto = client.post("/api/mode", json={"mode": "video"})
+        assert r_vid_auto.status_code == 200
+        assert r_vid_auto.json()["drive_mode"] == "autonomous"
+
+        # Summary report endpoint responds cleanly
+        r_rep = client.get("/api/summary/report")
+        assert r_rep.status_code == 200
+
 
 def test_simulator_safe_respawn_on_off_track_stall() -> None:
     """FPVSimulator must respawn onto nearest forward waypoint with penalty if stuck off-track > 2.5s."""
@@ -154,3 +167,17 @@ def test_simulator_safe_respawn_on_off_track_stall() -> None:
     assert sim.respawn_count >= 1
     assert sim.penalty_time_s >= 2.0
     assert sim.off_track is False
+
+
+def test_simulator_wrong_way_guard_respawns_forward() -> None:
+    """FPVSimulator must detect >15 frames of backward travel and respawn facing forward."""
+    import math
+    from src.sim.fpv_simulator import FPVSimulator
+
+    sim = FPVSimulator(layout="official_mat")
+    # Flip car 180 degrees to face backward along track
+    sim.yaw_rad = (sim.yaw_rad + math.pi) % (2.0 * math.pi)
+    for _ in range(18):
+        sim.step(wheel_pct=50.0, speed_pct=40.0, dt=1.0 / 30.0)
+    assert sim.wrong_way_count >= 1
+    assert sim.respawn_count >= 1

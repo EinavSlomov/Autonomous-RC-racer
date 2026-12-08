@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous FPV RC Racer — Warm Daylight Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <div class="studio-shell">
@@ -25,7 +25,7 @@
           <button class="mode-btn" data-mode="live">Live Car</button>
         </div>
 
-        <div class="mode-switcher" role="group" aria-label="Drive Mode">
+        <div id="drive-mode-switcher" class="mode-switcher" role="group" aria-label="Drive Mode">
           <button class="drive-btn active" data-drive="autonomous">Autonomous AI</button>
           <button class="drive-btn" data-drive="manual">Manual Drive</button>
         </div>
@@ -99,48 +99,73 @@
             <select id="select-video"></select>
           </div>
 
-          <div class="tuner-summary" id="tuner-summary">
-            Adaptive Multiplier: <strong>1.00x</strong> &middot; Lookahead: <strong>+0.00 m</strong>
+          <div id="ai-tuner-box">
+            <div class="tuner-summary" id="tuner-summary">
+              Adaptive Multiplier: <strong>1.00x</strong> &middot; Lookahead: <strong>+0.00 m</strong>
+            </div>
+            <button id="btn-tuner-reset" class="btn-secondary" type="button" style="margin-top: 6px; width: 100%;">Reset Learned Params</button>
           </div>
-          <button id="btn-tuner-reset" class="btn-secondary" type="button" style="margin-top: 6px; width: 100%;">Reset Learned Params</button>
         </div>
       </aside>
     </main>
 
+    <!-- Run Summary Banner (shown when paused after recording frames) -->
+    <section id="run-summary-banner" class="card run-summary-banner hidden">
+      <div class="summary-left">
+        <span id="summary-verdict-badge" class="badge badge-sage">PASS</span>
+        <div id="summary-metrics-text" class="summary-metrics-text"></div>
+      </div>
+      <a class="btn-secondary" href="/api/summary/report" target="_blank" rel="noopener">Open Full Scorecard (HTML)</a>
+    </section>
+
     <!-- Manual Drive Deck (visible in Manual Drive mode) -->
     <section id="manual-panel" class="card manual-panel hidden">
       <div class="card-header">
-        <h2>Manual Drive Controller</h2>
+        <h2>Manual Driving Console</h2>
         <div class="manual-badges">
-          <span class="badge badge-idle">WASD / Arrow Keys</span>
+          <span class="badge badge-idle">WASD / Arrows &middot; Space = E-Stop</span>
           <button id="btn-gyro" class="btn-gyro" type="button">Enable Phone Tilt</button>
         </div>
       </div>
 
-      <div class="manual-grid">
-        <div class="wheel-zone">
-          <div id="touch-wheel" class="touch-wheel" aria-label="Touch Steering Wheel">
-            <div class="wheel-ring">
-              <div class="wheel-spoke"></div>
-              <div class="wheel-hub">STEER</div>
-              <div class="wheel-marker"></div>
-            </div>
-          </div>
-          <span class="manual-hint">Drag left/right to steer (auto-centers on release)</span>
-        </div>
-
-        <div class="throttle-zone">
+      <div class="manual-console-grid">
+        <!-- Left Column: Throttle / Speed -->
+        <div class="throttle-zone card-sub">
           <div class="slider-label">
-            <label for="slider-manual-throttle">Throttle Pedal</label>
-            <span id="label-manual-throttle">0%</span>
+            <label for="slider-manual-throttle">Throttle / Speed</label>
+            <span id="label-manual-throttle" class="console-readout">0%</span>
           </div>
           <input id="slider-manual-throttle" type="range" min="0" max="100" step="1" value="0" />
-          <div class="throttle-presets">
-            <button class="btn-secondary pedal-btn" data-throttle="0" type="button">0% Stop</button>
-            <button class="btn-secondary pedal-btn" data-throttle="30" type="button">30% Crawl</button>
-            <button class="btn-secondary pedal-btn" data-throttle="50" type="button">50% Cruise</button>
-            <button class="btn-secondary pedal-btn" data-throttle="75" type="button">75% Sprint</button>
+          <div class="throttle-steps">
+            <button id="btn-throttle-down" class="btn-secondary step-btn" type="button">-10%</button>
+            <button id="btn-throttle-up" class="btn-primary step-btn" type="button">+10%</button>
           </div>
+          <div class="throttle-presets">
+            <button class="btn-secondary pedal-btn" data-throttle="0" type="button">STOP 0%</button>
+            <button class="btn-secondary pedal-btn" data-throttle="30" type="button">CRAWL 30%</button>
+            <button class="btn-secondary pedal-btn" data-throttle="50" type="button">CRUISE 50%</button>
+            <button class="btn-secondary pedal-btn" data-throttle="75" type="button">SPRINT 75%</button>
+          </div>
+        </div>
+
+        <!-- Right Column: Steering -->
+        <div class="wheel-zone card-sub">
+          <div class="slider-label" style="width: 100%;">
+            <span>Steering Control</span>
+            <span id="label-manual-wheel" class="console-readout">50.0% (STRAIGHT)</span>
+          </div>
+          <div class="steer-console-row">
+            <button id="btn-steer-left" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Left">&#9664;</button>
+            <div id="touch-wheel" class="touch-wheel" aria-label="Touch Steering Wheel">
+              <div class="wheel-ring">
+                <div class="wheel-spoke"></div>
+                <div class="wheel-hub">STEER</div>
+                <div class="wheel-marker"></div>
+              </div>
+            </div>
+            <button id="btn-steer-right" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Right">&#9654;</button>
+          </div>
+          <span class="manual-hint">Drag wheel, tap &#9664;/&#9654;, or use A/D keys (auto-centers on release)</span>
         </div>
       </div>
     </section>
@@ -152,7 +177,7 @@
         <button id="btn-reset" class="btn-secondary" type="button">Reset</button>
       </div>
 
-      <div class="sliders">
+      <div id="ai-sliders" class="sliders">
         <div class="slider-group">
           <div class="slider-label">
             <label for="slider-speed">Max Speed Cap</label>
@@ -201,6 +226,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

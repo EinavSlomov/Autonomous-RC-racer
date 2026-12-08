@@ -20,11 +20,17 @@ const el = {
   btnStartPause: document.getElementById("btn-start-pause"),
   btnReset: document.getElementById("btn-reset"),
   modeBtns: document.querySelectorAll(".mode-btn"),
+  driveModeSwitcher: document.getElementById("drive-mode-switcher"),
   driveBtns: document.querySelectorAll(".drive-btn"),
   layoutField: document.getElementById("layout-field"),
   videoField: document.getElementById("video-field"),
   selectLayout: document.getElementById("select-layout"),
   selectVideo: document.getElementById("select-video"),
+  aiTunerBox: document.getElementById("ai-tuner-box"),
+  aiSliders: document.getElementById("ai-sliders"),
+  runSummaryBanner: document.getElementById("run-summary-banner"),
+  summaryVerdictBadge: document.getElementById("summary-verdict-badge"),
+  summaryMetricsText: document.getElementById("summary-metrics-text"),
   sliderSpeed: document.getElementById("slider-speed"),
   sliderSteer: document.getElementById("slider-steer"),
   sliderExpo: document.getElementById("slider-expo"),
@@ -41,8 +47,13 @@ const el = {
   manualPanel: document.getElementById("manual-panel"),
   touchWheel: document.getElementById("touch-wheel"),
   wheelRing: document.querySelector(".wheel-ring"),
+  labelManualWheel: document.getElementById("label-manual-wheel"),
+  btnSteerLeft: document.getElementById("btn-steer-left"),
+  btnSteerRight: document.getElementById("btn-steer-right"),
   sliderManualThrottle: document.getElementById("slider-manual-throttle"),
   labelManualThrottle: document.getElementById("label-manual-throttle"),
+  btnThrottleDown: document.getElementById("btn-throttle-down"),
+  btnThrottleUp: document.getElementById("btn-throttle-up"),
   pedalBtns: document.querySelectorAll(".pedal-btn"),
   btnGyro: document.getElementById("btn-gyro"),
   btnConnectPhone: document.getElementById("btn-connect-phone"),
@@ -83,7 +94,33 @@ function applyStatus(data) {
 
   el.layoutField.classList.toggle("hidden", state.mode !== "simulator");
   el.videoField.classList.toggle("hidden", state.mode !== "video");
-  el.manualPanel.classList.toggle("hidden", state.driveMode !== "manual");
+
+  // Hide Manual Drive in Recorded Video mode
+  const isVideoMode = state.mode === "video";
+  if (el.driveModeSwitcher) el.driveModeSwitcher.classList.toggle("hidden", isVideoMode);
+  if (isVideoMode && state.driveMode !== "autonomous") {
+    state.driveMode = "autonomous";
+  }
+
+  const isManualActive = !isVideoMode && state.driveMode === "manual";
+  el.manualPanel.classList.toggle("hidden", !isManualActive);
+
+  // Collapse AI-only tuning sliders while Manual Drive console is active
+  if (el.aiTunerBox) el.aiTunerBox.classList.toggle("hidden", isManualActive);
+  if (el.aiSliders) el.aiSliders.classList.toggle("hidden", isManualActive);
+
+  // Show Run Summary Banner when paused after recording frames
+  if (el.runSummaryBanner) {
+    const showSummary = !state.running && data.run_summary && data.run_summary.total_frames > 0;
+    el.runSummaryBanner.classList.toggle("hidden", !showSummary);
+    if (showSummary) {
+      const s = data.run_summary;
+      el.summaryVerdictBadge.textContent = s.passed ? "PASS" : "CHECK";
+      el.summaryVerdictBadge.className = s.passed ? "badge badge-sage" : "badge badge-idle";
+      el.summaryMetricsText.innerHTML =
+        `<strong>${s.total_frames}</strong> frames &middot; Vision <strong>${s.mean_vision_ms.toFixed(2)} ms</strong> &middot; Lane Lock <strong>${s.lane_lock_pct.toFixed(1)}%</strong> &middot; Laps <strong>${s.completed_laps}</strong> &middot; Off-Track <strong>${s.off_track_frames}</strong>`;
+    }
+  }
 
   if (data.layout && el.selectLayout.value !== data.layout) {
     el.selectLayout.value = data.layout;
@@ -250,10 +287,25 @@ if (el.btnCopyUrl) {
   });
 }
 
-// Manual Drive: Touch Steering Wheel + Spring-Back Auto-Centering + WASD + Gyro
+// Manual Drive: Touch Steering Wheel + Tap Buttons + Spring-Back + WASD + Gyro
+let holdSteerDir = 0;
+
 function updateWheelVisual() {
   const deg = state.manualWheelNorm * 115;
   el.wheelRing.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+  if (el.labelManualWheel) {
+    const pct = 50 + state.manualWheelNorm * 50;
+    const dir = pct >= 52 ? "RIGHT" : pct <= 48 ? "LEFT" : "STRAIGHT";
+    el.labelManualWheel.textContent = `${pct.toFixed(1)}% (${dir})`;
+  }
+}
+
+function setManualThrottlePct(pct) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  el.sliderManualThrottle.value = String(clamped);
+  el.labelManualThrottle.textContent = `${clamped}%`;
+  state.manualThrottleNorm = clamped / 100.0;
+  if (clamped > 0) ensureManualRunning();
 }
 
 function sendManualInput() {
@@ -296,20 +348,44 @@ function ensureManualRunning() {
 }
 
 el.sliderManualThrottle.addEventListener("input", () => {
-  const pct = Number(el.sliderManualThrottle.value);
-  state.manualThrottleNorm = pct / 100.0;
-  el.labelManualThrottle.textContent = `${pct}%`;
-  if (pct > 0) ensureManualRunning();
+  setManualThrottlePct(Number(el.sliderManualThrottle.value));
 });
+if (el.btnThrottleDown) {
+  el.btnThrottleDown.addEventListener("click", () => {
+    setManualThrottlePct(Number(el.sliderManualThrottle.value) - 10);
+  });
+}
+if (el.btnThrottleUp) {
+  el.btnThrottleUp.addEventListener("click", () => {
+    setManualThrottlePct(Number(el.sliderManualThrottle.value) + 10);
+  });
+}
 el.pedalBtns.forEach((btn) => {
   btn.addEventListener("click", () => {
-    const pct = Number(btn.dataset.throttle);
-    el.sliderManualThrottle.value = String(pct);
-    el.labelManualThrottle.textContent = `${pct}%`;
-    state.manualThrottleNorm = pct / 100.0;
-    if (pct > 0) ensureManualRunning();
+    setManualThrottlePct(Number(btn.dataset.throttle));
   });
 });
+
+if (el.btnSteerLeft) {
+  el.btnSteerLeft.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    holdSteerDir = -1;
+  });
+  const clearSteer = () => { holdSteerDir = 0; };
+  el.btnSteerLeft.addEventListener("pointerup", clearSteer);
+  el.btnSteerLeft.addEventListener("pointerleave", clearSteer);
+  el.btnSteerLeft.addEventListener("pointercancel", clearSteer);
+}
+if (el.btnSteerRight) {
+  el.btnSteerRight.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    holdSteerDir = 1;
+  });
+  const clearSteer = () => { holdSteerDir = 0; };
+  el.btnSteerRight.addEventListener("pointerup", clearSteer);
+  el.btnSteerRight.addEventListener("pointerleave", clearSteer);
+  el.btnSteerRight.addEventListener("pointercancel", clearSteer);
+}
 
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") {
@@ -355,8 +431,8 @@ window.addEventListener("deviceorientation", (e) => {
 setInterval(() => {
   if (state.driveMode !== "manual") return;
 
-  const left = state.keysDown.has("a") || state.keysDown.has("arrowleft");
-  const right = state.keysDown.has("d") || state.keysDown.has("arrowright");
+  const left = state.keysDown.has("a") || state.keysDown.has("arrowleft") || holdSteerDir < 0;
+  const right = state.keysDown.has("d") || state.keysDown.has("arrowright") || holdSteerDir > 0;
   const fwd = state.keysDown.has("w") || state.keysDown.has("arrowup");
   const brake = state.keysDown.has("s") || state.keysDown.has("arrowdown");
 
