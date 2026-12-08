@@ -87,9 +87,19 @@ class HybridController:
         self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 4.5))
         self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
 
+        # Championship racing-line & asymmetric corner speed profile
+        self.apex_bias_ratio: float = float(np.clip(ctrl.get("apex_bias_ratio", 0.14), 0.0, 0.20))
+        self.apex_curvature_threshold: float = float(ctrl.get("apex_curvature_threshold", 0.18))
+        self.entry_decel_gain: float = float(ctrl.get("entry_decel_gain", 0.35))
+        self.exit_accel_boost: float = float(ctrl.get("exit_accel_boost", 0.45))
+        self.straight_deadband_curvature: float = float(ctrl.get("straight_deadband_curvature", 0.10))
+        self.straight_deadband_steer: float = float(ctrl.get("straight_deadband_steer", 0.04))
+
         self.lost_line_frames_threshold: int = int(ctrl.get("lost_line_frames_threshold", 5))
         self.lost_line_crawl_speed_pct: float = float(ctrl.get("lost_line_crawl_speed_pct", 15.0))
         self.min_confidence_threshold: float = float(ctrl.get("min_confidence_threshold", 0.20))
+        self.recovery_max_heading_rad: float = math.radians(float(ctrl.get("recovery_max_heading_deg", 100.0)))
+        self.loop_stall_timeout_s: float = float(ctrl.get("loop_stall_timeout_s", 2.5))
 
         # Online tuner adjustments (bounded)
         self.speed_multiplier: float = 1.0
@@ -98,20 +108,34 @@ class HybridController:
         # Internal state
         self._integral: float = 0.0
         self._prev_error: float = 0.0
+        self._prev_curvature: float = 0.0
         self._ema_steer: float = 0.0
         self._ema_speed_pct: float = 0.0
         self._last_valid_steer: float = 0.0
+        self._last_valid_heading_error: float = 0.0
         self._lost_frames: int = 0
+        self._recovery_active: bool = False
+        self._recovery_steer_locked: float = 0.0
+        self._recovery_cum_heading_rad: float = 0.0
+        self._recovery_elapsed_s: float = 0.0
+        self.loop_stall_detected: bool = False
         self._emergency_stop: bool = False
 
     def reset(self) -> None:
         """Reset PID, EMA, and lost-line recovery memory."""
         self._integral = 0.0
         self._prev_error = 0.0
+        self._prev_curvature = 0.0
         self._ema_steer = 0.0
         self._ema_speed_pct = 0.0
         self._last_valid_steer = 0.0
+        self._last_valid_heading_error = 0.0
         self._lost_frames = 0
+        self._recovery_active = False
+        self._recovery_steer_locked = 0.0
+        self._recovery_cum_heading_rad = 0.0
+        self._recovery_elapsed_s = 0.0
+        self.loop_stall_detected = False
 
     def set_emergency_stop(self, active: bool) -> None:
         """Engage or release the software emergency stop."""
@@ -126,6 +150,7 @@ class HybridController:
         steering_expo: float | None = None,
         speed_multiplier: float | None = None,
         lookahead_offset_m: float | None = None,
+        apex_bias_ratio: float | None = None,
     ) -> None:
         """Update tunable parameters safely at runtime."""
         if max_speed_cap_pct is not None:
@@ -138,6 +163,8 @@ class HybridController:
             self.speed_multiplier = float(np.clip(speed_multiplier, 0.5, 1.3))
         if lookahead_offset_m is not None:
             self.lookahead_offset_m = float(np.clip(lookahead_offset_m, -0.15, 0.20))
+        if apex_bias_ratio is not None:
+            self.apex_bias_ratio = float(np.clip(apex_bias_ratio, 0.0, 0.20))
 
     @staticmethod
     def steer_norm_to_pct(steer_norm: float) -> float:
@@ -160,10 +187,24 @@ class HybridController:
         dt_safe = max(1e-3, min(float(dt), 0.2))
         lane_valid = lane.detected and lane.confidence >= self.min_confidence_threshold
 
+        # Wrong-way / >100 deg U-turn prevention during active lost-line recovery
+        if self._recovery_active and lane_valid:
+            heading_jump = abs(lane.heading_error - self._last_valid_heading_error)
+            projected_turn = abs(self._recovery_cum_heading_rad + lane.heading_error)
+            opposite_sign = (lane.heading_error * self._recovery_steer_locked) < -0.25
+            if (projected_turn > self.recovery_max_heading_rad and opposite_sign) or (
+                heading_jump > self.recovery_max_heading_rad
+            ):
+                lane_valid = False
+
         if lane_valid:
             self._lost_frames = 0
+            self._recovery_active = False
+            self._recovery_cum_heading_rad = 0.0
+            self._recovery_elapsed_s = 0.0
+            self.loop_stall_detected = False
 
-            # 1. Pure Pursuit geometric steering component
+            # 1. Pure Pursuit geometric steering component with Dynamic Apex Racing-Line Offset
             speed_frac = self._ema_speed_pct / 100.0
             lookahead = float(
                 np.clip(
@@ -172,8 +213,19 @@ class HybridController:
                     self.lookahead_max_m,
                 )
             )
+            effective_lat_error = lane.lateral_error
+            if lane.curvature > self.apex_curvature_threshold and self.apex_bias_ratio > 0.0:
+                apex_strength = min(
+                    1.0,
+                    (lane.curvature - self.apex_curvature_threshold)
+                    / max(0.1, 1.0 - self.apex_curvature_threshold),
+                )
+                turn_dir = math.tanh(lane.heading_error * 4.0)
+                apex_offset = apex_strength * self.apex_bias_ratio * turn_dir
+                effective_lat_error = float(np.clip(lane.lateral_error + apex_offset, -0.90, 0.90))
+
             # Lateral target offset in meters (track half-width ~ 0.22 m on 1:24 mat)
-            target_y_m = lane.lateral_error * 0.22
+            target_y_m = effective_lat_error * 0.22
             alpha = math.atan2(target_y_m, lookahead)
             pp_steer = math.atan2(2.0 * self.wheelbase_m * math.sin(alpha), lookahead)
 
@@ -207,12 +259,41 @@ class HybridController:
             self._ema_steer = slew_rate_limit(
                 self._ema_steer, ema_target, self.steering_slew_rate_per_sec, dt_safe
             )
+
+            # Straightline micro-deadband: suppress sub-2% steering jitter on straights
+            if (
+                lane.curvature < self.straight_deadband_curvature
+                and abs(self._ema_steer) < self.straight_deadband_steer
+            ):
+                self._ema_steer = 0.0
+
             if abs(self._ema_steer) > 0.04:
                 self._last_valid_steer = self._ema_steer
+            self._last_valid_heading_error = lane.heading_error
 
-            # 3. Curvature-based speed scheduling (slow proactively on sharp turns)
+            # 3. Asymmetric Corner Speed Profile ("Slow In, Fast Out" / Mid-Corner Exit Boost)
+            delta_kappa = lane.curvature - self._prev_curvature
+            self._prev_curvature = lane.curvature
+
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
-            turn_severity = min(1.0, lane.curvature * self.curvature_speed_gain + 0.85 * abs(lane.lateral_error) + 0.45 * abs(self._ema_steer))
+            base_severity = (
+                lane.curvature * self.curvature_speed_gain
+                + 0.85 * abs(lane.lateral_error)
+                + 0.45 * abs(self._ema_steer)
+            )
+            if delta_kappa > 0.008:
+                # Corner entry: curvature increasing -> decelerate proactively
+                turn_severity = min(1.0, base_severity + self.entry_decel_gain * min(1.0, delta_kappa * 10.0))
+                eff_speed_alpha = self.speed_ema_alpha
+            elif delta_kappa < -0.004:
+                # Past apex: curvature decreasing -> mid-corner exit acceleration boost
+                exit_scale = max(0.35, 1.0 - self.exit_accel_boost * min(1.0, abs(delta_kappa) * 15.0))
+                turn_severity = min(1.0, base_severity * exit_scale)
+                eff_speed_alpha = min(0.75, self.speed_ema_alpha * 1.45)
+            else:
+                turn_severity = min(1.0, base_severity)
+                eff_speed_alpha = self.speed_ema_alpha
+
             target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
 
@@ -221,21 +302,40 @@ class HybridController:
             else:
                 self._ema_speed_pct = float(
                     np.clip(
-                        self.speed_ema_alpha * target_speed_pct + (1.0 - self.speed_ema_alpha) * self._ema_speed_pct,
+                        eff_speed_alpha * target_speed_pct + (1.0 - eff_speed_alpha) * self._ema_speed_pct,
                         0.0,
                         100.0,
                     )
                 )
             recovering = False
         else:
-            # Lost-line tracking / recovery
+            # Lost-line tracking / Heading-locked recovery
             self._lost_frames += 1
             if self._lost_frames >= self.lost_line_frames_threshold:
-                # Hold last known turn direction at safe crawl speed
                 recovering = True
-                hold_steer = self._last_valid_steer if abs(self._last_valid_steer) > 0.05 else 0.0
-                self._ema_steer = float(np.clip(hold_steer, -1.0, 1.0))
+                if not self._recovery_active:
+                    self._recovery_active = True
+                    self._recovery_steer_locked = self._last_valid_steer if abs(self._last_valid_steer) > 0.05 else 0.0
+                    self._recovery_cum_heading_rad = 0.0
+                    self._recovery_elapsed_s = 0.0
+
+                self._recovery_elapsed_s += dt_safe
                 crawl = min(self.lost_line_crawl_speed_pct, self.max_speed_cap_pct)
+                est_speed_mps = (crawl / 100.0) * 2.6
+                est_steer_rad = self._recovery_steer_locked * math.radians(36.0)
+                self._recovery_cum_heading_rad += (est_speed_mps / max(1e-3, self.wheelbase_m)) * math.tan(est_steer_rad) * dt_safe
+
+                # Circle-loop breaker (anti-spinout guard after > 2.5s or > 100 deg)
+                if (
+                    self._recovery_elapsed_s >= self.loop_stall_timeout_s
+                    or abs(self._recovery_cum_heading_rad) >= self.recovery_max_heading_rad
+                ):
+                    self.loop_stall_detected = True
+                    hold_steer = self._recovery_steer_locked * 0.25
+                else:
+                    hold_steer = self._recovery_steer_locked
+
+                self._ema_steer = float(np.clip(hold_steer, -1.0, 1.0))
                 self._ema_speed_pct = float(np.clip(crawl, 0.0, 100.0))
             else:
                 # Brief coasting through a dash gap using previous smoothed steering

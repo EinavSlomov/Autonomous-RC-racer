@@ -14,11 +14,14 @@ Features:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import math
 from pathlib import Path
 from typing import Literal
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 TrackLayout = Literal["official_mat", "hairpins", "chicane"]
@@ -94,6 +97,9 @@ class FPVSimulator:
         self._passed_halfway = False
         self.off_track = False
         self.lateral_distance_m = 0.0
+        self.respawn_count = 0
+        self.penalty_time_s = 0.0
+        self._stall_timer_s = 0.0
 
         self.set_layout(layout)
 
@@ -132,6 +138,9 @@ class FPVSimulator:
         self._passed_halfway = False
         self.off_track = False
         self.lateral_distance_m = 0.0
+        self.respawn_count = 0
+        self.penalty_time_s = 0.0
+        self._stall_timer_s = 0.0
 
     def _generate_track_centerline(self, layout: TrackLayout) -> np.ndarray:
         """Generate a smooth, closed 2D track centerline in pixel coordinates."""
@@ -334,6 +343,12 @@ class FPVSimulator:
 
         max_x_m = (self.MAT_W_PX - 20) / self.PX_PER_M
         max_y_m = (self.MAT_H_PX - 20) / self.PX_PER_M
+        out_of_bounds = (
+            self.x_m < 0.08
+            or self.x_m > max_x_m
+            or self.y_m < 0.08
+            or self.y_m > max_y_m
+        )
         self.x_m = float(np.clip(self.x_m, 0.1, max_x_m))
         self.y_m = float(np.clip(self.y_m, 0.1, max_y_m))
 
@@ -344,6 +359,37 @@ class FPVSimulator:
 
         self.lateral_distance_m = min_dist_px / self.PX_PER_M
         self.off_track = min_dist_px > (self.TRACK_HALF_WIDTH_PX + 12)
+
+        # Anti-spinout / loop-stall guard (> 2.5s off-track or stuck in max-steer loop)
+        if self.off_track or (abs(steer_norm) >= 0.92 and nearest_idx == self._last_idx):
+            self._stall_timer_s += dt_safe
+        else:
+            self._stall_timer_s = max(0.0, self._stall_timer_s - dt_safe * 0.5)
+
+        if out_of_bounds or self._stall_timer_s >= 2.5:
+            n_pts = len(self._centerline_px)
+            fwd_idx = (nearest_idx + 6) % n_pts
+            next_idx = (fwd_idx + 3) % n_pts
+            p_fwd = self._centerline_px[fwd_idx]
+            p_next = self._centerline_px[next_idx]
+            self.x_m = float(p_fwd[0] / self.PX_PER_M)
+            self.y_m = float(p_fwd[1] / self.PX_PER_M)
+            self.yaw_rad = math.atan2(float(p_next[1] - p_fwd[1]), float(p_next[0] - p_fwd[0]))
+            self.steer_rad = 0.0
+            self.speed_mps = min(self.speed_mps, 0.8)
+            self._stall_timer_s = 0.0
+            self.off_track = False
+            self.lateral_distance_m = 0.0
+            nearest_idx = fwd_idx
+            self.respawn_count += 1
+            self.penalty_time_s += 2.0
+            logger.warning(
+                "Sim safe respawn #%d on %s (out_of_bounds=%s) -> +2.0s penalty (total=%.1fs)",
+                self.respawn_count,
+                self.layout,
+                out_of_bounds,
+                self.penalty_time_s,
+            )
 
         n_pts = len(self._centerline_px)
         progress = nearest_idx / float(n_pts)

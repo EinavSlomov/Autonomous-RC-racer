@@ -51,6 +51,14 @@ class LaneTracker:
                 config = {}
 
         self.roi_bottom_ratio: float = float(config.get("roi_bottom_ratio", 0.52))
+        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.54))
+        self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.92))
+        self.clahe_clip_limit: float = float(config.get("clahe_clip_limit", 2.5))
+        self.clahe_tile_grid_size: int = int(config.get("clahe_tile_grid_size", 8))
+        self.white_min_threshold: float = float(config.get("white_min_threshold", 165.0))
+        self.min_contrast_delta: float = float(config.get("min_contrast_delta", 30.0))
+        self.max_lateral_jump_px: float = float(config.get("max_lateral_jump_px", 65.0))
+
         self.white_hsv_low = np.array(config.get("white_hsv_low", [0, 0, 175]), dtype=np.uint8)
         self.white_hsv_high = np.array(config.get("white_hsv_high", [180, 65, 255]), dtype=np.uint8)
         self.red_hsv_low_1 = np.array(config.get("red_hsv_low_1", [0, 90, 80]), dtype=np.uint8)
@@ -65,14 +73,40 @@ class LaneTracker:
         self.overlay_path_color: tuple[int, int, int] = (int(path_col[0]), int(path_col[1]), int(path_col[2]))
         self.overlay_text_color: tuple[int, int, int] = (int(text_col[0]), int(text_col[1]), int(text_col[2]))
 
-        # Cached homography matrices keyed by (width, height)
+        # Cached homography matrices and trapezoidal ROI masks keyed by (width, height)
         self._homography_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, int]] = {}
+        self._trapezoid_mask_cache: dict[tuple[int, int], np.ndarray] = {}
         self._ema_poly: np.ndarray | None = None
+        self._jump_reject_streak: int = 0
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        self._clahe = cv2.createCLAHE(
+            clipLimit=self.clahe_clip_limit,
+            tileGridSize=(self.clahe_tile_grid_size, self.clahe_tile_grid_size),
+        )
 
     def reset(self) -> None:
         """Reset temporal EMA smoothing state."""
         self._ema_poly = None
+        self._jump_reject_streak = 0
+
+    def _get_trapezoid_mask(self, width: int, roi_h: int) -> np.ndarray:
+        """Return cached perspective-matched trapezoidal binary mask for the cropped ROI."""
+        key = (width, roi_h)
+        if key in self._trapezoid_mask_cache:
+            return self._trapezoid_mask_cache[key]
+
+        top_half = 0.5 * float(np.clip(self.trapezoid_top_width_ratio, 0.2, 0.98))
+        bot_half = 0.5 * float(np.clip(self.trapezoid_bottom_width_ratio, 0.4, 1.0))
+        pts = np.array([
+            [int(round(width * (0.5 - top_half))), 0],
+            [int(round(width * (0.5 + top_half))), 0],
+            [int(round(width * (0.5 + bot_half))), roi_h - 1],
+            [int(round(width * (0.5 - bot_half))), roi_h - 1],
+        ], dtype=np.int32)
+        mask = np.zeros((roi_h, width), dtype=np.uint8)
+        cv2.fillPoly(mask, [pts], 255)
+        self._trapezoid_mask_cache[key] = mask
+        return mask
 
     def _get_bev_matrices(self, width: int, height: int) -> tuple[np.ndarray, np.ndarray, int]:
         """Compute (or return cached) perspective transform matrices for ROI -> BEV."""
@@ -102,38 +136,75 @@ class LaneTracker:
         self._homography_cache[key] = (m_fwd, m_inv, roi_top_y)
         return m_fwd, m_inv, roi_top_y
 
-    def _extract_masks(self, bev_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Extract white centerline mask and red curb mask in BEV space."""
-        hsv = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2HSV)
-        gray = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2GRAY)
+    def _extract_white_mask_gray(self, bev_gray: np.ndarray) -> np.ndarray:
+        """Extract bright white lane markings from CLAHE-enhanced BEV grayscale."""
+        valid_vals = bev_gray[bev_gray > 0]
+        if valid_vals.size < self.min_lane_pixels:
+            return np.zeros_like(bev_gray)
 
-        # Adaptive white detection: HSV white + local bright contrast
-        white_hsv = cv2.inRange(hsv, self.white_hsv_low, self.white_hsv_high)
-        adaptive_bright = cv2.adaptiveThreshold(
-            gray,
-            255,
-            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY,
-            25,
-            -18,
-        )
-        # Keep bright pixels that are also reasonably desaturated (avoid bright red/yellow)
-        low_sat = hsv[:, :, 1] < 95
-        white_mask = cv2.bitwise_or(white_hsv, cv2.bitwise_and(adaptive_bright, adaptive_bright, mask=low_sat.astype(np.uint8) * 255))
+        # Reject uniform/featureless frames (e.g. blank asphalt) before Otsu splits noise
+        p_med = float(np.median(valid_vals))
+        p_high = float(np.percentile(valid_vals, 98.5))
+        if (p_high - p_med) < self.min_contrast_delta:
+            return np.zeros_like(bev_gray)
+
+        otsu_t, _ = cv2.threshold(valid_vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        thresh = max(self.white_min_threshold, min(238.0, 0.65 * float(otsu_t) + 0.35 * p_high))
+        _, white_mask = cv2.threshold(bev_gray, thresh, 255, cv2.THRESH_BINARY)
         white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        return white_mask
 
-        # Red curb detection (two HSV ranges for hue wrap-around)
+    def _extract_red_mask_bgr(self, bev_bgr: np.ndarray) -> np.ndarray:
+        """Extract red curb mask in BEV space (used only as fallback when white line is absent)."""
+        hsv = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2HSV)
         red_1 = cv2.inRange(hsv, self.red_hsv_low_1, self.red_hsv_high_1)
         red_2 = cv2.inRange(hsv, self.red_hsv_low_2, self.red_hsv_high_2)
         red_mask = cv2.bitwise_or(red_1, red_2)
-        red_mask = cv2.morphologyEx(red_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        return cv2.morphologyEx(red_mask, cv2.MORPH_OPEN, self._morph_kernel)
 
-        return white_mask, red_mask
+    def _filter_contours_by_continuity(self, corridor: np.ndarray) -> np.ndarray:
+        """Keep candidate white components consistent with the previous tracked centerline."""
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(corridor, connectivity=8)
+        if num_labels <= 1:
+            return corridor
+
+        min_area = 12
+        valid_labels: list[int] = []
+        has_prev = self._ema_poly is not None and self._jump_reject_streak < 4
+        if has_prev:
+            assert self._ema_poly is not None
+            a, b, c = float(self._ema_poly[0]), float(self._ema_poly[1]), float(self._ema_poly[2])
+
+        for lbl in range(1, num_labels):
+            area = int(stats[lbl, cv2.CC_STAT_AREA])
+            if area < min_area:
+                continue
+            if has_prev:
+                cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
+                prev_x = a * (cy ** 2) + b * cy + c
+                if abs(cx - prev_x) > self.max_lateral_jump_px:
+                    continue
+            valid_labels.append(lbl)
+
+        if not valid_labels:
+            if has_prev:
+                self._jump_reject_streak += 1
+                if self._jump_reject_streak >= 4:
+                    # Allow clean re-acquisition if the track genuinely shifted sharply
+                    self._ema_poly = None
+            return np.zeros_like(corridor)
+
+        self._jump_reject_streak = 0
+        keep_lut = np.zeros(num_labels, dtype=np.uint8)
+        for lbl in valid_labels:
+            keep_lut[lbl] = 255
+        return keep_lut[labels]
 
     def _fit_centerline_bev(
         self,
         white_mask: np.ndarray,
-        red_mask: np.ndarray,
+        roi_bgr: np.ndarray | None = None,
+        m_fwd: np.ndarray | None = None,
     ) -> tuple[np.ndarray | None, float, bool]:
         """Fit a degree-2 polynomial x = a*y^2 + b*y + c in BEV coordinates."""
         # Focus white centerline search on central corridor to reject side white curbs
@@ -142,6 +213,7 @@ class LaneTracker:
         corridor[:, :margin] = 0
         corridor[:, self.BEV_W - margin :] = 0
 
+        corridor = self._filter_contours_by_continuity(corridor)
         ys_w, xs_w = np.where(corridor > 0)
         used_curb_fallback = False
 
@@ -158,6 +230,10 @@ class LaneTracker:
 
         # Fallback: estimate centerline from red/white curb boundaries
         used_curb_fallback = True
+        if roi_bgr is None or m_fwd is None:
+            return None, 0.0, used_curb_fallback
+        bev_bgr = cv2.warpPerspective(roi_bgr, m_fwd, (self.BEV_W, self.BEV_H))
+        red_mask = self._extract_red_mask_bgr(bev_bgr)
         mid_x = self.BEV_W // 2
         ys_l, xs_l = np.where(red_mask[:, :mid_x] > 0)
         ys_r, xs_r = np.where(red_mask[:, mid_x:] > 0)
@@ -203,12 +279,17 @@ class LaneTracker:
         height, width = frame.shape[:2]
         m_fwd, m_inv, roi_top_y = self._get_bev_matrices(width, height)
 
-        # FR-VIS-01: Strictly crop bottom 52% ROI
+        # FR-VIS-01: Strictly crop bottom 52% ROI, then Grayscale + CLAHE + Trapezoidal Mask
         roi = frame[roi_top_y:height, :]
-        bev = cv2.warpPerspective(roi, m_fwd, (self.BEV_W, self.BEV_H))
+        roi_h = roi.shape[0]
+        roi_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        roi_clahe = self._clahe.apply(roi_gray)
+        trap_mask = self._get_trapezoid_mask(width, roi_h)
+        roi_masked = cv2.bitwise_and(roi_clahe, trap_mask)
 
-        white_mask, red_mask = self._extract_masks(bev)
-        raw_poly, confidence, used_curb = self._fit_centerline_bev(white_mask, red_mask)
+        bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
+        white_mask = self._extract_white_mask_gray(bev_gray)
+        raw_poly, confidence, used_curb = self._fit_centerline_bev(white_mask, roi_bgr=roi, m_fwd=m_fwd)
 
         detected = raw_poly is not None
         if detected and raw_poly is not None:

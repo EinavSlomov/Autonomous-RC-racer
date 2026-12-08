@@ -189,17 +189,32 @@ class RacingPipeline:
             tuner=self.tuner.get_status(),
         )
 
-        # Online tuner per-lap accumulators
-        self._cur_arm_idx, cur_arm = self.tuner.select_arm()
-        self.controller.update_params(
-            speed_multiplier=cur_arm.speed_multiplier,
-            lookahead_offset_m=cur_arm.lookahead_offset_m,
-        )
+        # Online tuner per-lap and intra-lap (~45-frame segment) accumulators
+        if self.tuner.total_pulls == 0:
+            self._cur_arm_idx, cur_arm = self.tuner.select_arm()
+            self.controller.update_params(
+                speed_multiplier=cur_arm.speed_multiplier,
+                lookahead_offset_m=cur_arm.lookahead_offset_m,
+                apex_bias_ratio=cur_arm.apex_bias_ratio,
+            )
+        else:
+            self._cur_arm_idx = self.tuner.current_arm_idx
+            self.controller.update_params(
+                speed_multiplier=self.tuner.live_speed_multiplier,
+                lookahead_offset_m=self.tuner.live_lookahead_offset_m,
+                apex_bias_ratio=self.tuner.live_apex_bias_ratio,
+            )
         self._last_lap_seen = 0
         self._lap_lat_errs: list[float] = []
         self._lap_speeds: list[float] = []
         self._lap_off_track = 0
         self._lap_frames = 0
+        self._seg_lat_errs: list[float] = []
+        self._seg_steers: list[float] = []
+        self._seg_speeds: list[float] = []
+        self._seg_off_track = 0
+        self._seg_frames = 0
+        self._segment_window_frames = 45
         self._fps_ema = 30.0
 
         # Render initial preview frame so the UI immediately shows a crisp image
@@ -298,6 +313,11 @@ class RacingPipeline:
             self._lap_speeds.clear()
             self._lap_off_track = 0
             self._lap_frames = 0
+            self._seg_lat_errs.clear()
+            self._seg_steers.clear()
+            self._seg_speeds.clear()
+            self._seg_off_track = 0
+            self._seg_frames = 0
             self._telemetry.mode = self._mode
             self._telemetry.layout = self.simulator.layout
             self._telemetry.video_name = self._video_name
@@ -450,13 +470,42 @@ class RacingPipeline:
             if record:
                 self.recorder.record_frame(frame, overlay, cmd.wheel_pct, cmd.speed_pct)
 
-            # Online tuner across simulator laps
+            # Online tuner: intra-lap (every 45 frames) + inter-lap updates
             if self._mode == "simulator":
                 self._lap_frames += 1
                 self._lap_lat_errs.append(abs(lane.lateral_error))
                 self._lap_speeds.append(cmd.speed_pct)
                 if self.simulator.off_track:
                     self._lap_off_track += 1
+
+                self._seg_frames += 1
+                self._seg_lat_errs.append(abs(lane.lateral_error))
+                self._seg_steers.append(cmd.steering_norm)
+                self._seg_speeds.append(cmd.speed_pct)
+                if self.simulator.off_track:
+                    self._seg_off_track += 1
+
+                if self._seg_frames >= self._segment_window_frames:
+                    seg_err = float(np.mean(self._seg_lat_errs))
+                    seg_osc = float(np.mean(np.abs(np.diff(self._seg_steers)))) if len(self._seg_steers) > 1 else 0.0
+                    seg_off = self._seg_off_track / float(max(1, self._seg_frames))
+                    seg_spd = float(np.mean(self._seg_speeds))
+                    live_params = self.tuner.record_segment_outcome(
+                        mean_abs_lateral_error=seg_err,
+                        steering_oscillation=seg_osc,
+                        off_track_ratio=seg_off,
+                        mean_speed_pct=seg_spd,
+                    )
+                    self.controller.update_params(
+                        speed_multiplier=live_params["speed_multiplier"],
+                        lookahead_offset_m=live_params["lookahead_offset_m"],
+                        apex_bias_ratio=live_params["apex_bias_ratio"],
+                    )
+                    self._seg_lat_errs.clear()
+                    self._seg_steers.clear()
+                    self._seg_speeds.clear()
+                    self._seg_off_track = 0
+                    self._seg_frames = 0
 
                 if self.simulator.lap_count > self._last_lap_seen and self._lap_frames > 15:
                     self._last_lap_seen = self.simulator.lap_count
@@ -468,6 +517,7 @@ class RacingPipeline:
                     self.controller.update_params(
                         speed_multiplier=next_arm.speed_multiplier,
                         lookahead_offset_m=next_arm.lookahead_offset_m,
+                        apex_bias_ratio=next_arm.apex_bias_ratio,
                     )
                     self._lap_lat_errs.clear()
                     self._lap_speeds.clear()
@@ -538,6 +588,18 @@ class RacingPipeline:
     def get_minimap_jpeg(self) -> bytes:
         with self._lock:
             return self._latest_minimap_jpeg
+
+    def reset_tuner(self) -> None:
+        """Reset OnlineTuner learned parameters (both in-memory and config/learned_params.json)."""
+        with self._lock:
+            self.tuner.reset_learned_params()
+            self._cur_arm_idx, cur_arm = self.tuner.select_arm()
+            self.controller.update_params(
+                speed_multiplier=cur_arm.speed_multiplier,
+                lookahead_offset_m=cur_arm.lookahead_offset_m,
+                apex_bias_ratio=cur_arm.apex_bias_ratio,
+            )
+            self._telemetry.tuner = self.tuner.get_status()
 
     def export_logs_zip(self) -> Path:
         with self._lock:

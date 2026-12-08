@@ -5,11 +5,22 @@ vision:
   # Crop bottom 52% of frame to ignore upper background clutter (chairs, desks, feet)
   roi_bottom_ratio: 0.52
 
-  # Adaptive white dashed centerline HSV bounds
+  # Perspective-matched Trapezoidal Lateral Mask before BEV warp
+  trapezoid_top_width_ratio: 0.54
+  trapezoid_bottom_width_ratio: 0.92
+
+  # High-contrast Grayscale + CLAHE + Adaptive Thresholding
+  clahe_clip_limit: 2.5
+  clahe_tile_grid_size: 8
+  white_min_threshold: 165
+  min_contrast_delta: 30.0
+  max_lateral_jump_px: 65.0
+
+  # Adaptive white dashed centerline HSV bounds (kept for compatibility)
   white_hsv_low: [0, 0, 175]
   white_hsv_high: [180, 65, 255]
 
-  # Red/white curbing HSV bounds (two ranges for red wrap-around in HSV)
+  # Red/white curbing HSV bounds (two ranges for red wrap-around in HSV, used for curb fallback)
   red_hsv_low_1: [0, 90, 80]
   red_hsv_high_1: [12, 255, 255]
   red_hsv_low_2: [168, 90, 80]
@@ -50,12 +61,20 @@ control:
   steering_deadzone: 0.03
   steering_slew_rate_per_sec: 4.5
 
-  # Curvature-based speed reduction factor
+  # Curvature-based speed reduction & Championship Racing-Line
   curvature_speed_gain: 1.6
+  apex_bias_ratio: 0.14
+  apex_curvature_threshold: 0.18
+  entry_decel_gain: 0.35
+  exit_accel_boost: 0.45
+  straight_deadband_curvature: 0.10
+  straight_deadband_steer: 0.04
 
-  # Lost-line recovery
+  # Lost-line & Anti-Loop recovery
   lost_line_frames_threshold: 5
   lost_line_crawl_speed_pct: 15.0
+  recovery_max_heading_deg: 100.0
+  loop_stall_timeout_s: 2.5
 
 online_tuner:
   enabled: true

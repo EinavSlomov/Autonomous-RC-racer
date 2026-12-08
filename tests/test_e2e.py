@@ -135,3 +135,22 @@ def test_fastapi_endpoints_and_ui_serving() -> None:
             r_m = client.post("/api/mode", json={"mode": mode_name})
             assert r_m.status_code == 200
             assert r_m.json()["mode"] == mode_name
+
+        # Verify tuner reset endpoint
+        r_tuner_reset = client.post("/api/tuner/reset")
+        assert r_tuner_reset.status_code == 200
+        assert r_tuner_reset.json()["tuner"]["total_laps_tuned"] == 0
+
+
+def test_simulator_safe_respawn_on_off_track_stall() -> None:
+    """FPVSimulator must respawn onto nearest forward waypoint with penalty if stuck off-track > 2.5s."""
+    from src.sim.fpv_simulator import FPVSimulator
+
+    sim = FPVSimulator(layout="official_mat")
+    # Force car off-track in a corner
+    sim.x_m = 0.02
+    sim.y_m = 0.02
+    sim.step(wheel_pct=100.0, speed_pct=50.0, dt=1.0 / 30.0)
+    assert sim.respawn_count >= 1
+    assert sim.penalty_time_s >= 2.0
+    assert sim.off_track is False

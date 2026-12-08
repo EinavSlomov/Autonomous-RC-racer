@@ -153,6 +153,10 @@ el.btnStartPause.addEventListener("click", () => {
   postJson(state.running ? "/api/pause" : "/api/start");
 });
 el.btnReset.addEventListener("click", () => postJson("/api/reset"));
+const btnTunerReset = document.getElementById("btn-tuner-reset");
+if (btnTunerReset) {
+  btnTunerReset.addEventListener("click", () => postJson("/api/tuner/reset"));
+}
 el.btnEstop.addEventListener("click", () => {
   postJson("/api/estop", { active: !state.emergencyStopped });
 });

@@ -156,6 +156,12 @@ async def reset_pipeline() -> dict:
     return pipeline.get_status()
 
 
+@app.post("/api/tuner/reset")
+async def reset_tuner() -> dict:
+    pipeline.reset_tuner()
+    return pipeline.get_status()
+
+
 @app.post("/api/estop")
 async def estop_pipeline(req: EstopRequest) -> dict:
     pipeline.emergency_stop(active=req.active)

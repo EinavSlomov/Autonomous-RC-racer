@@ -158,3 +158,29 @@ def test_real_sample_videos_if_present() -> None:
         cap.release()
         assert count > 0
         assert detected / count >= 0.8, f"Low detection on {video_path.name}"
+
+
+def test_trapezoidal_roi_ignores_side_scenery_and_continuity_filters_jumps() -> None:
+    """Colorful side scenery and sudden lateral jumps must not pull the tracked centerline."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.48))
+    tracker = LaneTracker()
+
+    # Frame 1: centered white line + bright blue/green/orange side scenery outside trapezoid
+    frame1 = _make_blank_track_frame(w, h)
+    cv2.line(frame1, (w // 2, roi_top + 10), (w // 2, h - 10), (245, 245, 245), 14)
+    # Blue waterway on far right, green & orange blocks on far left
+    cv2.rectangle(frame1, (w - 90, roi_top), (w, h), (220, 140, 40), -1)
+    cv2.rectangle(frame1, (0, roi_top), (90, h), (40, 180, 60), -1)
+    res1 = tracker.process_frame(frame1)
+    assert res1.detected is True
+    assert abs(res1.lateral_error) < 0.15
+
+    # Frame 2: centered white line PLUS an adjacent-track distractor far to the right
+    frame2 = _make_blank_track_frame(w, h)
+    cv2.line(frame2, (w // 2, roi_top + 10), (w // 2, h - 10), (245, 245, 245), 14)
+    cv2.line(frame2, (int(w * 0.78), roi_top + 20), (int(w * 0.78), h - 20), (245, 245, 245), 14)
+    res2 = tracker.process_frame(frame2)
+    assert res2.detected is True
+    # Continuity filter should keep centerline near 0, not pulled to the right distractor
+    assert abs(res2.lateral_error) < 0.18

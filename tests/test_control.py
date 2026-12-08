@@ -137,3 +137,68 @@ def test_steering_expo_deadzone_and_full_lock() -> None:
 
     assert apply_steering_expo(1.0, expo=0.60, deadzone=0.03) == pytest.approx(1.0)
     assert apply_steering_expo(-1.0, expo=0.60, deadzone=0.03) == pytest.approx(-1.0)
+
+
+def test_apex_racing_line_and_straight_deadband() -> None:
+    """High curvature biases toward corner apex; straightaways suppress sub-2% jitter."""
+    ctrl = HybridController()
+    # Tiny jitter on a straightaway should snap to 50.0% Wheel
+    for _ in range(5):
+        straight_cmd = ctrl.compute(_lane(lateral_error=0.015, heading_error=0.005, curvature=0.0))
+    assert straight_cmd.wheel_pct == pytest.approx(50.0, abs=1e-3)
+
+    # Corner with apex bias should steer further inward than apex_bias_ratio=0
+    ctrl_apex = HybridController()
+    ctrl_apex.update_params(apex_bias_ratio=0.18)
+    ctrl_no_apex = HybridController()
+    ctrl_no_apex.update_params(apex_bias_ratio=0.0)
+
+    for _ in range(8):
+        cmd_apex = ctrl_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.75))
+        cmd_no_apex = ctrl_no_apex.compute(_lane(lateral_error=0.0, heading_error=0.35, curvature=0.75))
+    assert cmd_apex.wheel_pct > cmd_no_apex.wheel_pct
+
+
+def test_asymmetric_corner_speed_exit_boost() -> None:
+    """Curvature decreasing (past apex) should accelerate faster than curvature increasing (entry)."""
+    ctrl_entry = HybridController()
+    ctrl_entry.compute(_lane(curvature=0.2))
+    entry_cmd = ctrl_entry.compute(_lane(curvature=0.6))
+
+    ctrl_exit = HybridController()
+    ctrl_exit.compute(_lane(curvature=0.6))
+    exit_cmd = ctrl_exit.compute(_lane(curvature=0.2))
+
+    assert exit_cmd.speed_pct > entry_cmd.speed_pct
+
+
+def test_anti_loop_stall_guard_and_intra_lap_tuner_persistence(tmp_path) -> None:
+    """Recovery >2.5s triggers loop_stall_detected; OnlineTuner adapts intra-lap and persists JSON."""
+    ctrl = HybridController()
+    for _ in range(6):
+        ctrl.compute(_lane(lateral_error=0.8, heading_error=0.3), dt=1.0 / 30.0)
+    # Run lost-line recovery for 3.0 seconds
+    for _ in range(95):
+        cmd = ctrl.compute(_lane(detected=False, confidence=0.0), dt=1.0 / 30.0)
+    assert cmd.recovering is True
+    assert ctrl.loop_stall_detected is True
+
+    persist_file = tmp_path / "learned_params.json"
+    tuner = OnlineTuner(learned_params_path=persist_file)
+    res = tuner.record_segment_outcome(
+        mean_abs_lateral_error=0.10,
+        steering_oscillation=0.05,
+        off_track_ratio=0.0,
+        mean_speed_pct=65.0,
+    )
+    assert tuner.intra_lap_updates == 1
+    assert tuner.min_speed_bound <= res["speed_multiplier"] <= tuner.max_speed_bound
+    assert 0.0 <= res["apex_bias_ratio"] <= 0.20
+
+    tuner.record_lap_outcome(0, mean_abs_lateral_error=0.12, off_track_ratio=0.0, mean_speed_pct=65.0)
+    assert persist_file.exists()
+
+    reloaded = OnlineTuner(learned_params_path=persist_file)
+    assert reloaded.total_pulls == 1
+    reloaded.reset_learned_params()
+    assert not persist_file.exists()
