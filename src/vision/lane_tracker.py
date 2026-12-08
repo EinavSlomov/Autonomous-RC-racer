@@ -65,7 +65,7 @@ class LaneTracker:
         self.red_hsv_high_1 = np.array(config.get("red_hsv_high_1", [12, 255, 255]), dtype=np.uint8)
         self.red_hsv_low_2 = np.array(config.get("red_hsv_low_2", [168, 90, 80]), dtype=np.uint8)
         self.red_hsv_high_2 = np.array(config.get("red_hsv_high_2", [180, 255, 255]), dtype=np.uint8)
-        self.ema_alpha: float = float(config.get("centerline_ema_alpha", 0.35))
+        self.ema_alpha: float = float(config.get("centerline_ema_alpha", 0.80))
         self.min_lane_pixels: int = int(config.get("min_lane_pixels", 45))
 
         path_col = config.get("overlay_path_color", [0, 230, 255])
@@ -81,6 +81,7 @@ class LaneTracker:
         self._total_frames: int = 0
         self._detected_frames: int = 0
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        self._vert_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 27))
         self._clahe = cv2.createCLAHE(
             clipLimit=self.clahe_clip_limit,
             tileGridSize=(self.clahe_tile_grid_size, self.clahe_tile_grid_size),
@@ -156,6 +157,8 @@ class LaneTracker:
         thresh = max(self.white_min_threshold, min(238.0, 0.65 * float(otsu_t) + 0.35 * p_high))
         _, white_mask = cv2.threshold(bev_gray, thresh, 255, cv2.THRESH_BINARY)
         white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        # Vertical dash bridging in BEV to connect consecutive white center dashes into one spine
+        white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_CLOSE, self._vert_close_kernel)
         return white_mask
 
     def _extract_red_mask_bgr(self, bev_bgr: np.ndarray) -> np.ndarray:
@@ -176,23 +179,23 @@ class LaneTracker:
         if num_labels <= 1:
             return corridor
 
-        min_area = 12
-        asphalt_candidates: list[int] = []
-        fallback_candidates: list[int] = []
-        has_prev = self._ema_poly is not None and self._jump_reject_streak < 4
+        min_spine_area = 40
+        asphalt_candidates: list[tuple[int, float]] = []
+        fallback_candidates: list[tuple[int, float]] = []
+        has_prev = self._ema_poly is not None and self._jump_reject_streak < 6
         if has_prev:
             assert self._ema_poly is not None
             a, b, c = float(self._ema_poly[0]), float(self._ema_poly[1]), float(self._ema_poly[2])
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < min_area:
+            if area < min_spine_area:
                 continue
             cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
-            if has_prev:
-                prev_x = a * (cy ** 2) + b * cy + c
-                if abs(cx - prev_x) > self.max_lateral_jump_px:
-                    continue
+            ref_x = (a * (cy ** 2) + b * cy + c) if has_prev else (self.BEV_W * 0.5)
+            dist = abs(cx - ref_x)
+            if has_prev and dist > self.max_lateral_jump_px:
+                continue
 
             # Prefer components flanked by dark asphalt on BOTH sides (rejects side curbs)
             is_asphalt_flanked = True
@@ -204,24 +207,22 @@ class LaneTracker:
                     is_asphalt_flanked = False
 
             if is_asphalt_flanked:
-                asphalt_candidates.append(lbl)
+                asphalt_candidates.append((lbl, dist))
             else:
-                fallback_candidates.append(lbl)
+                fallback_candidates.append((lbl, dist))
 
-        asphalt_area = sum(int(stats[lbl, cv2.CC_STAT_AREA]) for lbl in asphalt_candidates)
-        valid_labels = (
-            asphalt_candidates
-            if asphalt_area >= self.min_lane_pixels
-            else (asphalt_candidates + fallback_candidates)
-        )
-
-        if not valid_labels:
+        pool = asphalt_candidates if asphalt_candidates else fallback_candidates
+        if not pool:
             if has_prev:
                 self._jump_reject_streak += 1
                 if self._jump_reject_streak >= 6:
                     # Allow clean re-acquisition if the track genuinely shifted sharply
                     self._ema_poly = None
             return np.zeros_like(corridor)
+
+        # Centerline-only priority: fit exclusively to the single closest spine component
+        best_lbl, _ = min(pool, key=lambda item: item[1])
+        valid_labels = [best_lbl]
 
         self._jump_reject_streak = 0
         keep_lut = np.zeros(num_labels, dtype=np.uint8)

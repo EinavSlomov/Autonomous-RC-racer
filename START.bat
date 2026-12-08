@@ -57,6 +57,11 @@ for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8000 " ^| findstr "LISTENIN
         taskkill /PID %%p /F >nul 2>&1
     )
 )
+netsh advfirewall firewall show rule name="AutonomousRacer8000" >nul 2>&1
+if %errorlevel% neq 0 (
+    echo       Adding Windows Firewall inbound rule for port 8000 ^(AutonomousRacer8000^)...
+    netsh advfirewall firewall add rule name="AutonomousRacer8000" dir=in action=allow protocol=TCP localport=8000 >nul 2>&1
+)
 for /f "delims=" %%i in ('"venv\Scripts\python.exe" -c "from src.main import _get_lan_ip; print(_get_lan_ip())" 2^>nul') do set "LAN_IP=%%i"
 if not "%LAN_IP%"=="" echo       Mobile URL (LAN): http://%LAN_IP%:8000
 echo Press Ctrl+C in this window to stop the server.

@@ -108,6 +108,8 @@ function applyStatus(data) {
   // Collapse AI-only tuning sliders while Manual Drive console is active
   if (el.aiTunerBox) el.aiTunerBox.classList.toggle("hidden", isManualActive);
   if (el.aiSliders) el.aiSliders.classList.toggle("hidden", isManualActive);
+  const tuningDrawer = document.getElementById("tuning-drawer");
+  if (tuningDrawer && isManualActive) tuningDrawer.open = false;
 
   // Show Run Summary Banner when paused after recording frames
   if (el.runSummaryBanner) {

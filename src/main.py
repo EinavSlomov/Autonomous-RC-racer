@@ -101,8 +101,8 @@ def _get_lan_ip() -> str:
     if not pool:
         return "127.0.0.1"
 
-    # Prefer 192.168.* (home/hotspot), then 10.* (campus/corp LAN), then others
-    for prefix in ("192.168.", "10."):
+    # Prefer 192.168.* (Wi-Fi/Android hotspot), then 172.20.10.* (iPhone hotspot), then 10.* (LAN)
+    for prefix in ("192.168.", "172.20.10.", "10."):
         for ip in pool:
             if ip.startswith(prefix):
                 return ip
@@ -129,7 +129,7 @@ async def get_connect_info(request: Request) -> dict:
     port = request.url.port or 8000
     url = f"http://{lan_ip}:{port}"
     qr = segno.make(url)
-    qr_svg = qr.svg_inline(scale=5, border=2, dark="#1F2937", light="#FFFDF9")
+    qr_svg = qr.svg_inline(scale=5, border=3, dark="#1F2937", light="#FFFDF9")
     return {
         "url": url,
         "lan_ip": lan_ip,

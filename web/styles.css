@@ -484,16 +484,41 @@ body {
   font-size: 0.85rem;
 }
 
-/* Zone 3: Control Panel */
+/* Zone 3: Collapsible Tuning & Logs Drawer */
+.tuning-drawer {
+  padding: 14px 22px;
+}
+
+.tuning-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.98rem;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+.tuning-summary::-webkit-details-marker {
+  display: none;
+}
+
+.tuning-drawer[open] .tuning-summary {
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-sand);
+}
+
 .control-panel {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: 24px;
 }
 
-.action-buttons {
+.drawer-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 

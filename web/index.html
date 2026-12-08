@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous FPV RC Racer — Warm Daylight Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div class="studio-shell">
@@ -32,6 +32,8 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="btn-start-pause" class="btn-primary" type="button">Start Autonomous</button>
+        <button id="btn-reset" class="btn-secondary" type="button">Reset</button>
         <button id="btn-connect-phone" class="btn-secondary" type="button">Connect Phone</button>
         <button id="btn-estop" class="btn-estop" type="button">EMERGENCY STOP</button>
       </div>
@@ -103,7 +105,6 @@
             <div class="tuner-summary" id="tuner-summary">
               Adaptive Multiplier: <strong>1.00x</strong> &middot; Lookahead: <strong>+0.00 m</strong>
             </div>
-            <button id="btn-tuner-reset" class="btn-secondary" type="button" style="margin-top: 6px; width: 100%;">Reset Learned Params</button>
           </div>
         </div>
       </aside>
@@ -170,43 +171,47 @@
       </div>
     </section>
 
-    <!-- Zone 3: Spacious Control Panel -->
-    <footer class="card control-panel">
-      <div class="action-buttons">
-        <button id="btn-start-pause" class="btn-primary" type="button">Start Autonomous</button>
-        <button id="btn-reset" class="btn-secondary" type="button">Reset</button>
+    <!-- Zone 3: Collapsible Tuning & Logs Drawer -->
+    <details id="tuning-drawer" class="card tuning-drawer">
+      <summary class="tuning-summary">
+        <span>Tuning &amp; Logs</span>
+        <span class="badge badge-idle">Calibration &amp; Race Export</span>
+      </summary>
+      <div class="control-panel">
+        <div id="ai-sliders" class="sliders">
+          <div class="slider-group">
+            <div class="slider-label">
+              <label for="slider-speed">Max Speed Cap</label>
+              <span id="label-speed">84%</span>
+            </div>
+            <input id="slider-speed" type="range" min="15" max="100" step="1" value="84" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label">
+              <label for="slider-steer">Steering Gain</label>
+              <span id="label-steer">1.15x</span>
+            </div>
+            <input id="slider-steer" type="range" min="0.4" max="2.0" step="0.05" value="1.15" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label">
+              <label for="slider-expo">Steering Expo (Smoothness)</label>
+              <span id="label-expo">0.55</span>
+            </div>
+            <input id="slider-expo" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
+          </div>
+        </div>
+
+        <div class="drawer-actions">
+          <button id="btn-tuner-reset" class="btn-secondary" type="button">Reset Learned Params</button>
+          <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
+            Download Race Logs (ZIP)
+          </a>
+        </div>
       </div>
-
-      <div id="ai-sliders" class="sliders">
-        <div class="slider-group">
-          <div class="slider-label">
-            <label for="slider-speed">Max Speed Cap</label>
-            <span id="label-speed">75%</span>
-          </div>
-          <input id="slider-speed" type="range" min="15" max="100" step="1" value="75" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-label">
-            <label for="slider-steer">Steering Gain</label>
-            <span id="label-steer">1.00x</span>
-          </div>
-          <input id="slider-steer" type="range" min="0.4" max="2.0" step="0.05" value="1.0" />
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-label">
-            <label for="slider-expo">Steering Expo (Smoothness)</label>
-            <span id="label-expo">0.55</span>
-          </div>
-          <input id="slider-expo" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
-        </div>
-      </div>
-
-      <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
-        Download Race Logs (ZIP)
-      </a>
-    </footer>
+    </details>
   </div>
 
   <!-- 1-Scan Smartphone Connection Modal -->
@@ -226,6 +231,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

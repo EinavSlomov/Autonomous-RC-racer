@@ -27,7 +27,7 @@ vision:
   red_hsv_high_2: [180, 255, 255]
 
   # Temporal EMA smoothing factor for detected centerline coefficients (0..1)
-  centerline_ema_alpha: 0.55
+  centerline_ema_alpha: 0.80
 
   # Minimum pixel count to consider a valid lane detection
   min_lane_pixels: 45
