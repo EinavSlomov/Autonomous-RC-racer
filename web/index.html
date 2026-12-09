@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous FPV RC Racer — Warm Daylight Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="studio-shell">
@@ -87,17 +87,17 @@
         </div>
 
         <div class="source-controls">
-          <div class="field" id="layout-field">
-            <label for="select-layout">Simulator Track Layout</label>
+          <div class="field field-inline" id="layout-field">
+            <label for="select-layout">Track</label>
             <select id="select-layout">
-              <option value="official_mat">Official Mat (Main Straight + S-Curves)</option>
-              <option value="hairpins">Tight Hairpin Circuit</option>
+              <option value="official_mat">Official Mat</option>
+              <option value="hairpins">Tight Hairpins</option>
               <option value="chicane">High-Speed Chicane</option>
             </select>
           </div>
 
-          <div class="field hidden" id="video-field">
-            <label for="select-video">Sample FPV Video</label>
+          <div class="field field-inline hidden" id="video-field">
+            <label for="select-video">Video</label>
             <select id="select-video"></select>
           </div>
 
@@ -231,6 +231,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>
