@@ -3,39 +3,38 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Autonomous FPV RC Racer — Warm Daylight Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <div class="studio-shell">
-    <!-- Zone 1: Top Bar -->
+    <!-- Zone 1: Balanced 3-Zone Top Header Bar -->
     <header class="topbar card">
-      <div class="brand">
-        <div class="brand-dot" id="status-dot"></div>
-        <div>
-          <h1>Autonomous FPV RC Racer</h1>
-          <p class="subtitle">Warm Daylight Racing Studio</p>
-        </div>
-      </div>
-
-      <div class="topbar-controls">
+      <!-- Left Zone: Status + Mode Switchers -->
+      <div class="topbar-left">
+        <div class="brand-dot" id="status-dot" title="System Status"></div>
         <div class="mode-switcher" role="group" aria-label="Source Mode">
-          <button class="mode-btn active" data-mode="simulator">Simulator</button>
           <button class="mode-btn" data-mode="video">Video</button>
+          <button class="mode-btn active" data-mode="simulator">Simulator</button>
           <button class="mode-btn" data-mode="live">Live Car</button>
         </div>
 
         <div id="drive-mode-switcher" class="mode-switcher" role="group" aria-label="Drive Mode">
-          <button class="drive-btn active" data-drive="autonomous">Autonomous AI</button>
-          <button class="drive-btn" data-drive="manual">Manual Drive</button>
+          <button class="drive-btn active" data-drive="autonomous">AI</button>
+          <button class="drive-btn" data-drive="manual">Manual</button>
         </div>
       </div>
 
-      <div class="topbar-actions">
-        <button id="btn-start-pause" class="btn-primary" type="button">Start Autonomous</button>
-        <button id="btn-reset" class="btn-secondary" type="button">Reset</button>
-        <button id="btn-connect-phone" class="btn-secondary" type="button">Connect Phone</button>
-        <button id="btn-estop" class="btn-estop" type="button">EMERGENCY STOP</button>
+      <!-- Center Zone: Primary Run Controls -->
+      <div class="topbar-center">
+        <button id="btn-start-pause" class="btn-primary btn-start-hero" type="button">&#9654; Start</button>
+        <button id="btn-reset" class="btn-secondary" type="button" title="Reset Run">&#8634; Reset</button>
+      </div>
+
+      <!-- Right Zone: Phone QR & Emergency Stop -->
+      <div class="topbar-right">
+        <button id="btn-connect-phone" class="btn-secondary" type="button">&#128241; Phone</button>
+        <button id="btn-estop" class="btn-estop" type="button">&#128721; STOP</button>
       </div>
     </header>
 
@@ -231,6 +230,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

@@ -47,58 +47,61 @@ body {
   padding: 12px 16px;
 }
 
-/* Zone 1: Top Bar */
+/* Zone 1: Balanced 3-Zone Top Header Bar */
 .topbar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 14px;
 }
 
-.brand {
+.topbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-self: start;
+}
+
+.topbar-center {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  justify-self: center;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-self: end;
+}
+
+.btn-start-hero {
+  min-width: 138px;
+  font-size: 0.96rem;
+  letter-spacing: 0.01em;
 }
 
 .brand-dot {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--amber-steer);
+  flex-shrink: 0;
   transition: background-color 0.2s ease;
 }
 
 .brand-dot.running { background: var(--sage-status); }
 .brand-dot.estop { background: var(--coral-estop); }
 
-.brand h1 {
-  font-size: 1.15rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.subtitle {
-  font-size: 0.84rem;
-  color: var(--text-muted);
-}
-
-.topbar-controls,
-.topbar-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
 .mode-switcher {
   display: inline-flex;
   background: var(--bg-cream);
   border: 1.5px solid var(--border-sand);
   border-radius: 10px;
-  padding: 4px;
-  gap: 4px;
+  padding: 3px;
+  gap: 3px;
 }
 
 .mode-btn,
@@ -107,11 +110,11 @@ body {
   background: transparent;
   color: var(--text-muted);
   font-weight: 600;
-  font-size: 0.88rem;
-  padding: 8px 14px;
-  border-radius: 8px;
+  font-size: 0.85rem;
+  padding: 7px 12px;
+  border-radius: 7px;
   cursor: pointer;
-  min-height: 38px;
+  min-height: 36px;
   transition: all 0.15s ease;
 }
 
@@ -724,7 +727,17 @@ input[type="range"] {
 /* Mobile Responsiveness (Driving Controls Prioritized Above Track Selector) */
 @media (max-width: 960px) {
   body { padding: 8px; }
-  .topbar { order: 1; }
+  .topbar {
+    order: 1;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .topbar-left,
+  .topbar-center,
+  .topbar-right {
+    justify-self: stretch;
+    justify-content: space-between;
+  }
   .stage { display: contents; }
   .stream-card { order: 2; }
   .manual-panel { order: 3; }

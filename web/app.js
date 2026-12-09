@@ -8,6 +8,8 @@ const state = {
   videosLoaded: false,
   manualWheelNorm: 0.0,
   manualThrottleNorm: 0.0,
+  manualThrottleTarget: 0.0,
+  keyAccelerating: false,
   wheelDragging: false,
   gyroEnabled: false,
   keysDown: new Set(),
@@ -148,6 +150,8 @@ function applyStatus(data) {
     el.runBadge.textContent = "E-STOP ACTIVE";
     el.runBadge.className = "badge badge-estop";
     el.btnEstop.textContent = "RELEASE E-STOP";
+    state.manualThrottleTarget = 0.0;
+    state.manualThrottleNorm = 0.0;
   } else if (state.running) {
     if (state.driveMode === "manual") {
       el.runBadge.textContent = "MANUAL DRIVE";
@@ -156,18 +160,18 @@ function applyStatus(data) {
       el.runBadge.textContent = data.recovering ? "RECOVERING" : "RUNNING AI";
       el.runBadge.className = data.recovering ? "badge badge-idle" : "badge badge-sage";
     }
-    el.btnEstop.textContent = "EMERGENCY STOP";
+    el.btnEstop.textContent = "\u{1F6D1} STOP";
   } else {
     el.runBadge.textContent = "PAUSED";
     el.runBadge.className = "badge badge-idle";
-    el.btnEstop.textContent = "EMERGENCY STOP";
+    el.btnEstop.textContent = "\u{1F6D1} STOP";
   }
 
   el.btnStartPause.textContent = state.running
-    ? "Pause"
+    ? "\u23F8 Pause"
     : state.driveMode === "manual"
-      ? "Start Manual Drive"
-      : "Start Autonomous";
+      ? "\u25B6 Start Manual"
+      : "\u25B6 Start";
 
   const wheel = Number(data.wheel_pct ?? 50);
   const speed = Number(data.speed_pct ?? 0);
@@ -189,6 +193,9 @@ function applyStatus(data) {
 
 // Top bar & control actions
 el.btnStartPause.addEventListener("click", () => {
+  if (!state.running && state.driveMode === "manual" && state.manualThrottleTarget === 0) {
+    setManualThrottlePct(22);
+  }
   postJson(state.running ? "/api/pause" : "/api/start");
 });
 el.btnReset.addEventListener("click", () => postJson("/api/reset"));
@@ -302,11 +309,13 @@ function updateWheelVisual() {
   }
 }
 
+const CRUISE_IDLE_PCT = 22;
+
 function setManualThrottlePct(pct) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   el.sliderManualThrottle.value = String(clamped);
   el.labelManualThrottle.textContent = `${clamped}%`;
-  state.manualThrottleNorm = clamped / 100.0;
+  state.manualThrottleTarget = clamped / 100.0;
   if (clamped > 0) ensureManualRunning();
 }
 
@@ -345,6 +354,11 @@ el.touchWheel.addEventListener("pointercancel", releaseWheel);
 function ensureManualRunning() {
   if (state.driveMode === "manual" && !state.running && !state.emergencyStopped) {
     state.running = true;
+    if (state.manualThrottleTarget === 0) {
+      state.manualThrottleTarget = CRUISE_IDLE_PCT / 100.0;
+      el.sliderManualThrottle.value = String(CRUISE_IDLE_PCT);
+      el.labelManualThrottle.textContent = `${CRUISE_IDLE_PCT}%`;
+    }
     postJson("/api/start");
   }
 }
@@ -404,7 +418,14 @@ window.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("keyup", (e) => {
-  state.keysDown.delete(e.key.toLowerCase());
+  const k = e.key.toLowerCase();
+  state.keysDown.delete(k);
+  if ((k === "w" || k === "arrowup") && state.driveMode === "manual" && state.running) {
+    // Settle smoothly to Cruise Idle (22%) instead of dropping to 0%
+    if (state.manualThrottleTarget > CRUISE_IDLE_PCT / 100.0) {
+      setManualThrottlePct(CRUISE_IDLE_PCT);
+    }
+  }
 });
 
 // Optional Phone Tilt / Gyro steering
@@ -449,14 +470,23 @@ setInterval(() => {
   }
 
   if (fwd) {
-    state.manualThrottleNorm = Math.min(1, state.manualThrottleNorm + 0.08);
-    const pct = Math.round(state.manualThrottleNorm * 100);
+    state.manualThrottleTarget = Math.min(1, state.manualThrottleTarget + 0.02);
+    const pct = Math.round(state.manualThrottleTarget * 100);
     el.sliderManualThrottle.value = String(pct);
     el.labelManualThrottle.textContent = `${pct}%`;
   } else if (brake) {
-    state.manualThrottleNorm = 0;
-    el.sliderManualThrottle.value = "0";
-    el.labelManualThrottle.textContent = "0%";
+    setManualThrottlePct(0);
+  }
+
+  // Smooth time-based throttle ramping (~35%/s accel, ~45%/s decel)
+  const dt = 0.04;
+  const maxUp = 0.35 * dt;
+  const maxDown = 0.45 * dt;
+  const diff = state.manualThrottleTarget - state.manualThrottleNorm;
+  if (diff > 0) {
+    state.manualThrottleNorm = Math.min(state.manualThrottleTarget, state.manualThrottleNorm + maxUp);
+  } else if (diff < 0) {
+    state.manualThrottleNorm = Math.max(state.manualThrottleTarget, state.manualThrottleNorm - maxDown);
   }
 
   updateWheelVisual();

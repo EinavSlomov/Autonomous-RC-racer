@@ -172,6 +172,7 @@ class RacingPipeline:
         self._manual_wheel_norm: float = 0.0
         self._manual_throttle_norm: float = 0.0
         self._manual_steer_smoothed: float = 0.0
+        self._manual_throttle_smoothed: float = 0.0
         self._video_name: str = ensure_sample_video(self.sample_dir).name
         self._source: FrameSource = FPVSimulatorSource(self.simulator)
         self._driver: VehicleInterface = SimCarDriver(self.simulator)
@@ -295,6 +296,7 @@ class RacingPipeline:
                 self._manual_wheel_norm = 0.0
                 self._manual_throttle_norm = 0.0
                 self._manual_steer_smoothed = 0.0
+                self._manual_throttle_smoothed = 0.0
                 self._telemetry.drive_mode = "autonomous"
                 if video_name:
                     candidate = self.sample_dir / video_name
@@ -368,6 +370,7 @@ class RacingPipeline:
             self._manual_wheel_norm = 0.0
             self._manual_throttle_norm = 0.0
             self._manual_steer_smoothed = 0.0
+            self._manual_throttle_smoothed = 0.0
             self._telemetry.drive_mode = dm
 
     def set_manual_input(self, wheel_norm: float, throttle_norm: float) -> None:
@@ -405,6 +408,8 @@ class RacingPipeline:
             if active:
                 self._running = False
                 self._telemetry.running = False
+                self._manual_throttle_norm = 0.0
+                self._manual_throttle_smoothed = 0.0
                 self._driver.emergency_stop()
 
     def reset(self) -> None:
@@ -459,8 +464,16 @@ class RacingPipeline:
                         step_dt,
                     )
                     wheel_pct = self.controller.steer_norm_to_pct(self._manual_steer_smoothed)
+                    # Smooth manual throttle ramping (~35%/s accel, ~45%/s decel)
+                    target_th = float(np.clip(self._manual_throttle_norm, 0.0, 1.0))
+                    max_up = 0.35 * step_dt
+                    max_down = 0.45 * step_dt
+                    delta_th = float(np.clip(target_th - self._manual_throttle_smoothed, -max_down, max_up))
+                    self._manual_throttle_smoothed = float(
+                        np.clip(self._manual_throttle_smoothed + delta_th, 0.0, 1.0)
+                    )
                     speed_pct = float(
-                        np.clip(self._manual_throttle_norm * self.controller.max_speed_cap_pct, 0.0, 100.0)
+                        np.clip(self._manual_throttle_smoothed * self.controller.max_speed_cap_pct, 0.0, 100.0)
                     )
                     cmd = ControlCommand(
                         wheel_pct=wheel_pct,
