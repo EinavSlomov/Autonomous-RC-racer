@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body>
   <div class="studio-shell">
@@ -134,27 +134,18 @@
       </div>
 
       <div class="manual-console-grid">
-        <!-- Left Thumb Zone: Throttle / Speed -->
+        <!-- Left Thumb Zone: Latching 3-Gear Selector -->
         <div class="throttle-zone card-sub">
           <div class="slider-label">
-            <label for="slider-manual-throttle">Throttle</label>
+            <span>Speed Gear</span>
             <span id="label-manual-throttle" class="console-readout">0%</span>
           </div>
-          <div class="throttle-pad-row">
-            <div id="touch-throttle-pad" class="touch-throttle-pad" aria-label="Vertical Touch Throttle Pad">
-              <div id="throttle-pad-fill" class="throttle-pad-fill"></div>
-              <span class="throttle-pad-hint">DRAG UP/DOWN</span>
-            </div>
-            <div class="throttle-side-controls">
-              <input id="slider-manual-throttle" class="desktop-slider" type="range" min="0" max="100" step="1" value="0" />
-              <div class="throttle-presets">
-                <button class="btn-secondary pedal-btn" data-throttle="22" type="button">22% CRUISE</button>
-                <button class="btn-secondary pedal-btn" data-throttle="45" type="button">45%</button>
-                <button class="btn-secondary pedal-btn" data-throttle="70" type="button">70%</button>
-              </div>
-              <button class="btn-brake pedal-btn" data-throttle="0" type="button">BRAKE / 0%</button>
-            </div>
+          <div class="gear-stack" role="group" aria-label="Speed Gears">
+            <button class="btn-secondary gear-btn" data-gear="25" type="button">1 &middot; SLOW (25%)</button>
+            <button class="btn-secondary gear-btn" data-gear="45" type="button">2 &middot; MED (45%)</button>
+            <button class="btn-secondary gear-btn" data-gear="70" type="button">3 &middot; FAST (70%)</button>
           </div>
+          <button id="btn-manual-stop" class="btn-stop-gear gear-btn active" data-gear="0" type="button">&#128721; STOP (0%)</button>
         </div>
 
         <!-- Right Thumb Zone: Steering -->
@@ -245,6 +236,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

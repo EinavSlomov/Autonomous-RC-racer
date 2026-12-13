@@ -55,11 +55,8 @@ const el = {
   labelManualWheel: document.getElementById("label-manual-wheel"),
   btnSteerLeft: document.getElementById("btn-steer-left"),
   btnSteerRight: document.getElementById("btn-steer-right"),
-  sliderManualThrottle: document.getElementById("slider-manual-throttle"),
   labelManualThrottle: document.getElementById("label-manual-throttle"),
-  touchThrottlePad: document.getElementById("touch-throttle-pad"),
-  throttlePadFill: document.getElementById("throttle-pad-fill"),
-  pedalBtns: document.querySelectorAll(".pedal-btn"),
+  gearBtns: document.querySelectorAll(".gear-btn"),
   btnGyro: document.getElementById("btn-gyro"),
   btnConnectPhone: document.getElementById("btn-connect-phone"),
   btnCloseQr: document.getElementById("btn-close-qr"),
@@ -333,14 +330,15 @@ function updateWheelVisual() {
   }
 }
 
-const CRUISE_IDLE_PCT = 22;
+const CRUISE_IDLE_PCT = 25;
 
 function setManualThrottlePct(pct) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-  el.sliderManualThrottle.value = String(clamped);
   el.labelManualThrottle.textContent = `${clamped}%`;
-  if (el.throttlePadFill) el.throttlePadFill.style.height = `${clamped}%`;
   state.manualThrottleTarget = clamped / 100.0;
+  el.gearBtns.forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.gear) === clamped);
+  });
   if (clamped > 0) ensureManualRunning();
 }
 
@@ -381,41 +379,18 @@ function ensureManualRunning() {
     state.running = true;
     if (state.manualThrottleTarget === 0) {
       state.manualThrottleTarget = CRUISE_IDLE_PCT / 100.0;
-      el.sliderManualThrottle.value = String(CRUISE_IDLE_PCT);
       el.labelManualThrottle.textContent = `${CRUISE_IDLE_PCT}%`;
-      if (el.throttlePadFill) el.throttlePadFill.style.height = `${CRUISE_IDLE_PCT}%`;
+      el.gearBtns.forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.gear) === CRUISE_IDLE_PCT);
+      });
     }
     postJson("/api/start");
   }
 }
 
-el.sliderManualThrottle.addEventListener("input", () => {
-  setManualThrottlePct(Number(el.sliderManualThrottle.value));
-});
-if (el.touchThrottlePad) {
-  let padDragging = false;
-  const updateFromPad = (clientY) => {
-    const rect = el.touchThrottlePad.getBoundingClientRect();
-    const ratio = (rect.bottom - clientY) / Math.max(1, rect.height);
-    setManualThrottlePct(ratio * 100);
-  };
-  el.touchThrottlePad.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    padDragging = true;
-    el.touchThrottlePad.setPointerCapture(e.pointerId);
-    updateFromPad(e.clientY);
-  });
-  el.touchThrottlePad.addEventListener("pointermove", (e) => {
-    if (!padDragging) return;
-    updateFromPad(e.clientY);
-  });
-  const endPad = () => { padDragging = false; };
-  el.touchThrottlePad.addEventListener("pointerup", endPad);
-  el.touchThrottlePad.addEventListener("pointercancel", endPad);
-}
-el.pedalBtns.forEach((btn) => {
+el.gearBtns.forEach((btn) => {
   btn.addEventListener("click", () => {
-    setManualThrottlePct(Number(btn.dataset.throttle));
+    setManualThrottlePct(Number(btn.dataset.gear));
   });
 });
 
@@ -443,11 +418,15 @@ if (el.btnSteerRight) {
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") {
     e.preventDefault();
+    setManualThrottlePct(0);
     postJson("/api/estop", { active: !state.emergencyStopped });
     return;
   }
   if (state.driveMode !== "manual") return;
   const k = e.key.toLowerCase();
+  if (k === "1") { e.preventDefault(); setManualThrottlePct(25); return; }
+  if (k === "2") { e.preventDefault(); setManualThrottlePct(45); return; }
+  if (k === "3") { e.preventDefault(); setManualThrottlePct(70); return; }
   if (["w", "s", "a", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
     e.preventDefault();
     state.keysDown.add(k);
@@ -509,22 +488,19 @@ setInterval(() => {
   if (fwd) {
     state.manualThrottleTarget = Math.min(1, state.manualThrottleTarget + 0.02);
     const pct = Math.round(state.manualThrottleTarget * 100);
-    el.sliderManualThrottle.value = String(pct);
     el.labelManualThrottle.textContent = `${pct}%`;
-    if (el.throttlePadFill) el.throttlePadFill.style.height = `${pct}%`;
   } else if (brake) {
     setManualThrottlePct(0);
   }
 
-  // Smooth time-based throttle ramping (~35%/s accel, ~45%/s decel)
+  // Smooth time-based throttle ramping (~40%/s between gears)
   const dt = 0.04;
-  const maxUp = 0.35 * dt;
-  const maxDown = 0.45 * dt;
+  const maxStep = 0.40 * dt;
   const diff = state.manualThrottleTarget - state.manualThrottleNorm;
   if (diff > 0) {
-    state.manualThrottleNorm = Math.min(state.manualThrottleTarget, state.manualThrottleNorm + maxUp);
+    state.manualThrottleNorm = Math.min(state.manualThrottleTarget, state.manualThrottleNorm + maxStep);
   } else if (diff < 0) {
-    state.manualThrottleNorm = Math.max(state.manualThrottleTarget, state.manualThrottleNorm - maxDown);
+    state.manualThrottleNorm = Math.max(state.manualThrottleTarget, state.manualThrottleNorm - maxStep);
   }
 
   updateWheelVisual();
