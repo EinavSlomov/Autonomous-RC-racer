@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <div class="studio-shell">
@@ -15,8 +15,8 @@
         <div class="brand-dot" id="status-dot" title="System Status"></div>
         <div class="mode-switcher" role="group" aria-label="Source Mode">
           <button class="mode-btn" data-mode="video">Video</button>
-          <button class="mode-btn active" data-mode="simulator">Simulator</button>
-          <button class="mode-btn" data-mode="live">Live Car</button>
+          <button class="mode-btn active" data-mode="simulator">Sim</button>
+          <button class="mode-btn" data-mode="live">Car</button>
         </div>
 
         <div id="drive-mode-switcher" class="mode-switcher" role="group" aria-label="Drive Mode">
@@ -33,7 +33,7 @@
 
       <!-- Right Zone: Phone QR & Emergency Stop -->
       <div class="topbar-right">
-        <button id="btn-connect-phone" class="btn-secondary" type="button">&#128241; Phone</button>
+        <button id="btn-connect-phone" class="btn-secondary desktop-only" type="button">&#128241; Phone</button>
         <button id="btn-estop" class="btn-estop" type="button">&#128721; STOP</button>
       </div>
     </header>
@@ -129,43 +129,46 @@
       </div>
 
       <div class="manual-console-grid">
-        <!-- Left Column: Throttle / Speed -->
+        <!-- Left Thumb Zone: Throttle / Speed -->
         <div class="throttle-zone card-sub">
           <div class="slider-label">
-            <label for="slider-manual-throttle">Throttle / Speed</label>
+            <label for="slider-manual-throttle">Throttle</label>
             <span id="label-manual-throttle" class="console-readout">0%</span>
           </div>
-          <input id="slider-manual-throttle" type="range" min="0" max="100" step="1" value="0" />
-          <div class="throttle-steps">
-            <button id="btn-throttle-down" class="btn-secondary step-btn" type="button">-10%</button>
-            <button id="btn-throttle-up" class="btn-primary step-btn" type="button">+10%</button>
-          </div>
-          <div class="throttle-presets">
-            <button class="btn-secondary pedal-btn" data-throttle="0" type="button">STOP 0%</button>
-            <button class="btn-secondary pedal-btn" data-throttle="30" type="button">CRAWL 30%</button>
-            <button class="btn-secondary pedal-btn" data-throttle="50" type="button">CRUISE 50%</button>
-            <button class="btn-secondary pedal-btn" data-throttle="75" type="button">SPRINT 75%</button>
+          <div class="throttle-pad-row">
+            <div id="touch-throttle-pad" class="touch-throttle-pad" aria-label="Vertical Touch Throttle Pad">
+              <div id="throttle-pad-fill" class="throttle-pad-fill"></div>
+              <span class="throttle-pad-hint">DRAG UP/DOWN</span>
+            </div>
+            <div class="throttle-side-controls">
+              <input id="slider-manual-throttle" class="desktop-slider" type="range" min="0" max="100" step="1" value="0" />
+              <div class="throttle-presets">
+                <button class="btn-secondary pedal-btn" data-throttle="22" type="button">22% CRUISE</button>
+                <button class="btn-secondary pedal-btn" data-throttle="45" type="button">45%</button>
+                <button class="btn-secondary pedal-btn" data-throttle="70" type="button">70%</button>
+              </div>
+              <button class="btn-brake pedal-btn" data-throttle="0" type="button">BRAKE / 0%</button>
+            </div>
           </div>
         </div>
 
-        <!-- Right Column: Steering -->
+        <!-- Right Thumb Zone: Steering -->
         <div class="wheel-zone card-sub">
           <div class="slider-label" style="width: 100%;">
-            <span>Steering Control</span>
-            <span id="label-manual-wheel" class="console-readout">50.0% (STRAIGHT)</span>
+            <span>Steering</span>
+            <span id="label-manual-wheel" class="console-readout">50% STRAIGHT</span>
           </div>
-          <div class="steer-console-row">
-            <button id="btn-steer-left" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Left">&#9664;</button>
-            <div id="touch-wheel" class="touch-wheel" aria-label="Touch Steering Wheel">
-              <div class="wheel-ring">
-                <div class="wheel-spoke"></div>
-                <div class="wheel-hub">STEER</div>
-                <div class="wheel-marker"></div>
-              </div>
+          <div id="touch-wheel" class="touch-wheel" aria-label="Touch Steering Wheel">
+            <div class="wheel-ring">
+              <div class="wheel-spoke"></div>
+              <div class="wheel-hub">STEER</div>
+              <div class="wheel-marker"></div>
             </div>
-            <button id="btn-steer-right" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Right">&#9654;</button>
           </div>
-          <span class="manual-hint">Drag wheel, tap &#9664;/&#9654;, or use A/D keys (auto-centers on release)</span>
+          <div class="steer-tap-row">
+            <button id="btn-steer-left" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Left">&#9664; LEFT</button>
+            <button id="btn-steer-right" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Right">RIGHT &#9654;</button>
+          </div>
         </div>
       </div>
     </section>
@@ -230,6 +233,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

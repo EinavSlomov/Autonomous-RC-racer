@@ -381,30 +381,90 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.throttle-steps {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+.throttle-pad-row {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  flex: 1;
 }
 
-.step-btn {
-  min-height: 36px;
-  padding: 6px 10px;
-  font-size: 0.92rem;
-  font-weight: 800;
-}
-
-.steer-console-row {
+.touch-throttle-pad {
+  position: relative;
+  width: 68px;
+  min-height: 115px;
+  border-radius: 12px;
+  background: #EFE9DC;
+  border: 2px solid var(--border-sand);
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: ns-resize;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  flex-shrink: 0;
+}
+
+.throttle-pad-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: linear-gradient(180deg, #3B82F6 0%, #1D4ED8 100%);
+  transition: height 0.04s linear;
+}
+
+.throttle-pad-hint {
+  position: relative;
+  z-index: 2;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--text-main);
+  text-align: center;
+  padding: 4px;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
+}
+
+.throttle-side-controls {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.btn-brake {
+  width: 100%;
+  background: #FEE2E2;
+  color: var(--coral-estop);
+  border: 1.5px solid #FCA5A5;
+  border-radius: 10px;
+  font-weight: 800;
+  font-size: 0.88rem;
+  padding: 9px 12px;
+  min-height: 38px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn-brake:active {
+  background: var(--coral-estop);
+  color: #FFFFFF;
+}
+
+.steer-tap-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
 }
 
 .steer-tap-btn {
-  width: 52px;
-  height: 60px;
-  font-size: 1.25rem;
+  height: 40px;
+  font-size: 0.92rem;
   font-weight: 800;
   border-radius: 10px;
   user-select: none;
@@ -724,35 +784,291 @@ input[type="range"] {
   }
 }
 
-/* Mobile Responsiveness (Driving Controls Prioritized Above Track Selector) */
+/* Mobile Dual-Thumb Cockpit (Zero-Scroll 100dvh) */
 @media (max-width: 960px) {
-  body { padding: 8px; }
+  .desktop-only,
+  .desktop-slider,
+  .manual-badges .badge-idle {
+    display: none !important;
+  }
+
+  html,
+  body {
+    height: 100dvh;
+    overflow: hidden;
+    padding: 6px;
+    overscroll-behavior: none;
+  }
+
+  .studio-shell {
+    height: calc(100dvh - 12px);
+    gap: 6px;
+    overflow: hidden;
+  }
+
   .topbar {
     order: 1;
-    grid-template-columns: 1fr;
-    gap: 10px;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 8px;
+    min-height: 44px;
+    flex: 0 0 auto;
   }
+
   .topbar-left,
   .topbar-center,
   .topbar-right {
-    justify-self: stretch;
+    gap: 5px;
+    flex-wrap: nowrap;
+  }
+
+  .mode-btn,
+  .drive-btn {
+    padding: 5px 8px;
+    min-height: 32px;
+    font-size: 0.75rem;
+  }
+
+  .btn-start-hero {
+    min-width: 78px;
+    padding: 6px 10px;
+    min-height: 34px;
+    font-size: 0.80rem;
+  }
+
+  #btn-reset {
+    padding: 6px 8px;
+    min-height: 34px;
+    font-size: 0.78rem;
+  }
+
+  .btn-estop {
+    padding: 6px 10px;
+    min-height: 34px;
+    font-size: 0.78rem;
+  }
+
+  .stage {
+    display: contents;
+  }
+
+  .stream-card {
+    order: 2;
+    flex: 1 1 46dvh;
+    min-height: 0;
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .stream-card .card-header {
+    margin-bottom: 4px;
+  }
+
+  .stream-card .card-header h2 {
+    font-size: 0.85rem;
+  }
+
+  .video-frame {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .video-frame img {
+    width: 100%;
+    height: 100%;
+    max-height: 42dvh;
+    object-fit: contain;
+  }
+
+  .telemetry-strip {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .metric-label { font-size: 0.62rem; }
+  .metric-value { font-size: 0.88rem; }
+
+  .manual-panel {
+    order: 3;
+    flex: 0 0 46dvh;
+    max-height: 48dvh;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .manual-panel .card-header {
+    margin-bottom: 4px;
+  }
+
+  .manual-panel .card-header h2 {
+    font-size: 0.84rem;
+  }
+
+  .manual-console-grid {
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .card-sub {
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
     justify-content: space-between;
   }
-  .stage { display: contents; }
-  .stream-card { order: 2; }
-  .manual-panel { order: 3; }
-  .run-summary-banner { order: 4; }
+
+  .touch-throttle-pad {
+    width: 72px;
+    min-height: 130px;
+    flex: 1;
+  }
+
+  .touch-wheel {
+    width: 135px;
+    height: 135px;
+  }
+
+  .wheel-ring {
+    width: 112px;
+    height: 112px;
+    border-width: 10px;
+  }
+
+  .steer-tap-btn {
+    height: 44px;
+    font-size: 0.86rem;
+  }
+
+  .pedal-btn {
+    padding: 6px 6px;
+    min-height: 34px;
+    font-size: 0.74rem;
+    width: 100%;
+  }
+
+  .throttle-presets {
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .run-summary-banner { order: 4; padding: 8px 10px; }
   .side-card { order: 5; }
-  .tuning-drawer { order: 6; }
-  .control-panel { grid-template-columns: 1fr; gap: 12px; }
-  .sliders { grid-template-columns: 1fr; gap: 10px; }
-  .manual-console-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
-  .telemetry-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tuning-drawer { order: 6; padding: 6px 10px; }
+
+  /* Hide secondary cards while Manual Drive is active so cockpit stays 100dvh zero-scroll */
+  body.manual-active .side-card,
+  body.manual-active .tuning-drawer,
+  body.manual-active .run-summary-banner {
+    display: none !important;
+  }
 }
 
-@media (max-width: 560px) {
-  .topbar { flex-direction: column; align-items: stretch; }
-  .topbar-controls, .topbar-actions { justify-content: space-between; }
-  .mode-btn, .drive-btn { flex: 1; padding: 8px 6px; font-size: 0.82rem; }
-  .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Landscape Mobile Gamepad Mode (100vw x 100dvh Fullscreen Video + Translucent Edge Controls) */
+@media (max-width: 960px) and (orientation: landscape) and (max-height: 540px) {
+  body.manual-active .topbar {
+    position: fixed;
+    top: 6px;
+    left: 10px;
+    right: 10px;
+    z-index: 30;
+    background: rgba(255, 253, 249, 0.84);
+    backdrop-filter: blur(8px);
+  }
+
+  body.manual-active .stream-card {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    background: #111827;
+  }
+
+  body.manual-active .stream-card .card-header,
+  body.manual-active .stream-card .telemetry-strip {
+    display: none !important;
+  }
+
+  body.manual-active .video-frame {
+    height: 100dvh;
+    max-height: 100dvh;
+    border: none;
+    border-radius: 0;
+    background: #111827;
+  }
+
+  body.manual-active .video-frame img {
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    object-fit: contain;
+  }
+
+  body.manual-active .manual-panel {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    pointer-events: none;
+    max-height: none;
+    padding: 0;
+  }
+
+  body.manual-active .manual-panel .card-header {
+    display: none !important;
+  }
+
+  body.manual-active .manual-console-grid {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  body.manual-active .throttle-zone {
+    position: fixed;
+    left: 12px;
+    bottom: 12px;
+    width: 185px;
+    pointer-events: auto;
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(8px);
+  }
+
+  body.manual-active .wheel-zone {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    width: 210px;
+    pointer-events: auto;
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(8px);
+  }
+
+  body.manual-active .touch-throttle-pad {
+    min-height: 115px;
+    width: 58px;
+  }
+
+  body.manual-active .touch-wheel {
+    width: 116px;
+    height: 116px;
+  }
+
+  body.manual-active .wheel-ring {
+    width: 96px;
+    height: 96px;
+    border-width: 8px;
+  }
 }

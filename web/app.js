@@ -54,8 +54,8 @@ const el = {
   btnSteerRight: document.getElementById("btn-steer-right"),
   sliderManualThrottle: document.getElementById("slider-manual-throttle"),
   labelManualThrottle: document.getElementById("label-manual-throttle"),
-  btnThrottleDown: document.getElementById("btn-throttle-down"),
-  btnThrottleUp: document.getElementById("btn-throttle-up"),
+  touchThrottlePad: document.getElementById("touch-throttle-pad"),
+  throttlePadFill: document.getElementById("throttle-pad-fill"),
   pedalBtns: document.querySelectorAll(".pedal-btn"),
   btnGyro: document.getElementById("btn-gyro"),
   btnConnectPhone: document.getElementById("btn-connect-phone"),
@@ -106,6 +106,7 @@ function applyStatus(data) {
 
   const isManualActive = !isVideoMode && state.driveMode === "manual";
   el.manualPanel.classList.toggle("hidden", !isManualActive);
+  document.body.classList.toggle("manual-active", isManualActive);
 
   // Collapse AI-only tuning sliders while Manual Drive console is active
   if (el.aiTunerBox) el.aiTunerBox.classList.toggle("hidden", isManualActive);
@@ -223,6 +224,7 @@ el.driveBtns.forEach((btn) => {
     state.driveMode = targetDrive;
     el.driveBtns.forEach((b) => b.classList.toggle("active", b.dataset.drive === targetDrive));
     el.manualPanel.classList.toggle("hidden", targetDrive !== "manual");
+    document.body.classList.toggle("manual-active", targetDrive === "manual");
     await postJson("/api/drive-mode", { drive_mode: targetDrive });
   });
 });
@@ -305,7 +307,7 @@ function updateWheelVisual() {
   if (el.labelManualWheel) {
     const pct = 50 + state.manualWheelNorm * 50;
     const dir = pct >= 52 ? "RIGHT" : pct <= 48 ? "LEFT" : "STRAIGHT";
-    el.labelManualWheel.textContent = `${pct.toFixed(1)}% (${dir})`;
+    el.labelManualWheel.textContent = `${pct.toFixed(0)}% ${dir}`;
   }
 }
 
@@ -315,6 +317,7 @@ function setManualThrottlePct(pct) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   el.sliderManualThrottle.value = String(clamped);
   el.labelManualThrottle.textContent = `${clamped}%`;
+  if (el.throttlePadFill) el.throttlePadFill.style.height = `${clamped}%`;
   state.manualThrottleTarget = clamped / 100.0;
   if (clamped > 0) ensureManualRunning();
 }
@@ -358,6 +361,7 @@ function ensureManualRunning() {
       state.manualThrottleTarget = CRUISE_IDLE_PCT / 100.0;
       el.sliderManualThrottle.value = String(CRUISE_IDLE_PCT);
       el.labelManualThrottle.textContent = `${CRUISE_IDLE_PCT}%`;
+      if (el.throttlePadFill) el.throttlePadFill.style.height = `${CRUISE_IDLE_PCT}%`;
     }
     postJson("/api/start");
   }
@@ -366,15 +370,26 @@ function ensureManualRunning() {
 el.sliderManualThrottle.addEventListener("input", () => {
   setManualThrottlePct(Number(el.sliderManualThrottle.value));
 });
-if (el.btnThrottleDown) {
-  el.btnThrottleDown.addEventListener("click", () => {
-    setManualThrottlePct(Number(el.sliderManualThrottle.value) - 10);
+if (el.touchThrottlePad) {
+  let padDragging = false;
+  const updateFromPad = (clientY) => {
+    const rect = el.touchThrottlePad.getBoundingClientRect();
+    const ratio = (rect.bottom - clientY) / Math.max(1, rect.height);
+    setManualThrottlePct(ratio * 100);
+  };
+  el.touchThrottlePad.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    padDragging = true;
+    el.touchThrottlePad.setPointerCapture(e.pointerId);
+    updateFromPad(e.clientY);
   });
-}
-if (el.btnThrottleUp) {
-  el.btnThrottleUp.addEventListener("click", () => {
-    setManualThrottlePct(Number(el.sliderManualThrottle.value) + 10);
+  el.touchThrottlePad.addEventListener("pointermove", (e) => {
+    if (!padDragging) return;
+    updateFromPad(e.clientY);
   });
+  const endPad = () => { padDragging = false; };
+  el.touchThrottlePad.addEventListener("pointerup", endPad);
+  el.touchThrottlePad.addEventListener("pointercancel", endPad);
 }
 el.pedalBtns.forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -474,6 +489,7 @@ setInterval(() => {
     const pct = Math.round(state.manualThrottleTarget * 100);
     el.sliderManualThrottle.value = String(pct);
     el.labelManualThrottle.textContent = `${pct}%`;
+    if (el.throttlePadFill) el.throttlePadFill.style.height = `${pct}%`;
   } else if (brake) {
     setManualThrottlePct(0);
   }
