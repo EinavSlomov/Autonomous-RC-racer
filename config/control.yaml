@@ -5,6 +5,12 @@ ai_server_url: ""  # Empty = <1.5ms in-process RL inference; set URL or AI_SERVE
 rl_model_path: "models/rl_racer_ppo.zip"
 pilot_mode: "rl"  # "rl" (RL-PPO primary) or "classic" (Pure Pursuit + PID baseline)
 
+# Physical Tech FPV Car (RTSP video + 16-byte UDP control)
+car_ip: "172.16.11.1"
+control_port: 23458
+rtsp_url: "rtsp://172.16.11.1/live/ch00_1"
+car_throttle_max_delta: 32
+
 vision:
   # Crop bottom 52% of frame to ignore upper background clutter (chairs, desks, feet)
   roi_bottom_ratio: 0.52

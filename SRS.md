@@ -26,12 +26,12 @@ The system provides a closed-loop autonomous driving pipeline capable of process
 ### 2.4 Telemetry & Frame-Exact Logging (`FR-LOG`)
 - **FR-LOG-01:** Record `original.mp4`, `overlay.mp4`, `commands.csv` (`time,frame,wheel,speed`), and a self-contained `DEMO_SUMMARY.html` scorecard in strict lock-step synchronization matching the exact source video frame rate.
 
-### 2.5 Web & Mobile User Interface (`FR-UI`)
-- **FR-UI-01:** Provide a responsive, zero-scroll `100vh`/`100dvh` Warm Daylight Studio cockpit accessible on desktop and smartphone browsers (`http://<host-ip>:8000`) with 1-scan QR pairing.
-- **FR-UI-02:** Support `Autonomous AI` (`RL-PPO` primary) and `Manual Drive` (in `Simulator` and `Live Car` modes, locked to AI in `Video` mode) with dual-thumb portrait/landscape gamepad controls, smooth throttle ramping, and `22%` cruise idle.
+### 2.5 Web User Interface (`FR-UI`)
+- **FR-UI-01:** Provide a responsive, zero-scroll `100vh` Warm Daylight Studio cockpit (`http://localhost:8000`) with a 3-zone header (`Source Mode`, `AI / Manual`, `RL Model / Classic`, `Start / Pause`, `Reset`, `STOP`).
+- **FR-UI-02:** Support `Autonomous AI` (`RL-PPO` primary) and `Manual Drive` (in `Simulator` and `Live Car` modes, locked to AI in `Video` mode) with a latching 3-gear speed selector (`1 · SLOW 25%`, `2 · MED 45%`, `3 · FAST 70%`, `STOP 0%`) and proportional spring-back steering wheel.
 
 ### 2.6 Hardware Abstraction (`FR-HAL`)
-- **FR-HAL-01:** Route all actuator commands through `VehicleInterface` configured via `config/hardware.yaml` (`mock`, `sim`, `udp`, `http`) so physical RC car integration requires zero algorithmic changes.
+- **FR-HAL-01:** Route simulator/mock commands through `VehicleInterface` (`src/hal/car_driver.py`) and physical **Tech FPV Car** control through `TechFPVCarDriver` (`src/hardware/tech_fpv_car.py`: RTSP `rtsp://172.16.11.1/live/ch00_1` + 20 Hz UDP `23458` 16-byte XOR-checksum packets, zero reverse, immediate stop+center on pause/E-stop/shutdown).
 
 ## 3. Non-Functional Requirements
 - **NFR-01 (Latency):** End-to-end vision + RL inference latency $\le 20\text{ ms}$ ($\ge 50\text{ FPS}$) on standard laptop CPUs.

@@ -342,23 +342,6 @@ body {
   gap: 8px;
 }
 
-.btn-gyro {
-  border: 1.5px solid var(--border-sand);
-  background: var(--bg-cream);
-  color: var(--text-main);
-  font-weight: 600;
-  font-size: 0.82rem;
-  padding: 6px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.btn-gyro.active {
-  background: var(--sage-soft);
-  color: var(--sage-status);
-  border-color: #86EFAC;
-}
-
 .manual-panel {
   padding: 10px 16px;
 }

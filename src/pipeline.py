@@ -19,7 +19,8 @@ from src.control.hybrid_ctrl import (
 )
 from src.control.online_tuner import OnlineTuner
 from src.control.rl_pilot import RLPilot
-from src.hal.car_driver import MockCarDriver, SimCarDriver, VehicleInterface, create_driver
+from src.hal.car_driver import MockCarDriver, SimCarDriver, VehicleInterface
+from src.hardware.tech_fpv_car import TechFPVCarDriver
 from src.logging.race_recorder import RaceRecorder
 from src.sim.fpv_simulator import FPVSimulator
 from src.vision.lane_tracker import LaneTracker
@@ -83,6 +84,21 @@ class VideoFileSource(FrameSource):
 
     def close(self) -> None:
         self._cap.release()
+
+
+class TechFPVFrameSource(FrameSource):
+    """FrameSource backed by TechFPVCarDriver's low-latency RTSP stream."""
+
+    def __init__(self, car_driver: TechFPVCarDriver, fps: float = 30.0) -> None:
+        self.car_driver = car_driver
+        self._fps = fps
+
+    @property
+    def fps(self) -> float:
+        return self._fps
+
+    def read(self) -> np.ndarray:
+        return self.car_driver.get_latest_frame()
 
 
 class LiveCameraSource(FrameSource):
@@ -313,11 +329,9 @@ class RacingPipeline:
                 self._source = VideoFileSource(target_video)
                 self._driver = MockCarDriver()
             else:
-                self._source = LiveCameraSource()
-                self._driver = create_driver(
-                    config_path=self.hardware_config,
-                    simulator=self.simulator,
-                )
+                car_driver = TechFPVCarDriver(config_path=self.control_config, auto_start=True)
+                self._driver = car_driver
+                self._source = TechFPVFrameSource(car_driver)
 
             self.recorder.fps = self._source.fps
             self._last_lap_seen = 0
@@ -663,6 +677,11 @@ class RacingPipeline:
             data["run_summary"] = (
                 self.recorder.get_summary_stats()
                 if self.recorder.frame_count > 0
+                else None
+            )
+            data["car_status"] = (
+                self._driver.get_status()
+                if isinstance(self._driver, TechFPVCarDriver)
                 else None
             )
             return data
