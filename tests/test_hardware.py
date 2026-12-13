@@ -40,6 +40,12 @@ def test_encode_drive_packet_bounds_and_no_reverse() -> None:
     assert pkt_right_fast[THROTTLE_BYTE_OFFSET] == THROTTLE_STOP + 32
     assert pkt_right_fast[CHECKSUM_BYTE_OFFSET] == (pkt_right_fast[9] ^ pkt_right_fast[10] ^ pkt_right_fast[11])
 
+    pkt_full_throttle = encode_drive_packet(50.0, 100.0)
+    assert pkt_full_throttle[THROTTLE_BYTE_OFFSET] == 0xFF
+    assert pkt_full_throttle[CHECKSUM_BYTE_OFFSET] == (
+        pkt_full_throttle[9] ^ pkt_full_throttle[10] ^ pkt_full_throttle[11]
+    )
+
 
 def test_tech_fpv_driver_send_and_emergency_stop() -> None:
     """TechFPVCarDriver must send valid 16-byte UDP packets and center/stop on emergency_stop()."""

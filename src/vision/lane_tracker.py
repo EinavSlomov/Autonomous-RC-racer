@@ -96,8 +96,8 @@ class LaneTracker:
                 config = {}
 
         self.roi_bottom_ratio: float = float(config.get("roi_bottom_ratio", 0.52))
-        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.68))
-        self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.92))
+        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.34))
+        self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.48))
         self.clahe_clip_limit: float = float(config.get("clahe_clip_limit", 2.5))
         self.clahe_tile_grid_size: int = int(config.get("clahe_tile_grid_size", 8))
         self.polarity_mode: str = str(config.get("polarity_mode", "auto")).lower()
@@ -269,9 +269,10 @@ class LaneTracker:
                 continue
 
             center_dist = abs(cx - self.BEV_W * 0.5)
-            score = 0.72 * dist + 0.28 * center_dist
-            if center_dist > self.BEV_W * 0.30:
-                score += 35.0
+            # Score primarily by proximity to BEV horizontal center so dashed center beats outer borders
+            score = 0.70 * center_dist + 0.30 * dist
+            if center_dist > self.BEV_W * 0.24:
+                score += 40.0
 
             # Prefer components flanked by road surface on BOTH sides (rejects outer borders & side cabinets)
             is_asphalt_flanked = True

@@ -46,9 +46,9 @@ class RLPilot:
         self.server_url: str = (env_url or cfg_url).rstrip("/")
         self.model_path = Path(config.get("rl_model_path", model_path))
         ctrl = config.get("control", {})
-        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 84.0))
+        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 100.0))
         self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.30))
-        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 33.0))
+        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 52.0))
 
         self._client = httpx.Client(
             timeout=0.10,
@@ -103,11 +103,11 @@ class RLPilot:
         )
         self._ema_steer = slew_rate_limit(self._ema_steer, ema_steer_target, self._steer_slew_per_sec, dt_safe)
 
-        # Poster-board hairpin grip: taper speed down to ~32-36% when steering > 30% from center
+        # Poster-board hairpin grip: taper speed smoothly down to ~52% when steering > 30% from center
         steer_deflect = abs(self._ema_steer)
         if steer_deflect > self.cornering_steer_threshold:
             t = min(1.0, (steer_deflect - self.cornering_steer_threshold) / max(0.05, 1.0 - self.cornering_steer_threshold))
-            corner_cap = 55.0 - t * (55.0 - self.cornering_min_speed_pct)
+            corner_cap = 80.0 - t * (80.0 - self.cornering_min_speed_pct)
             raw_speed_pct = min(raw_speed_pct, corner_cap)
 
         if self._ema_speed_pct <= 0.0:
@@ -181,8 +181,8 @@ class RLPilot:
             steer_norm = float(np.clip(action[0], -1.0, 1.0))
             speed_norm = float(np.clip(action[1], 0.0, 1.0))
             wheel_pct = float(np.clip(50.0 + steer_norm * 50.0, 0.0, 100.0))
-            cap = max(self.max_speed_cap_pct, 92.0) if self.max_speed_cap_pct >= 84.0 else self.max_speed_cap_pct
-            speed_pct = float(np.clip(38.0 + speed_norm * 54.0, 0.0, cap))
+            cap = min(self.max_speed_cap_pct, 92.0)
+            speed_pct = float(np.clip(75.0 + speed_norm * 17.0, 0.0, cap))
             inf_ms = (time.perf_counter() - t0) * 1000.0
             self.last_stats = RLInferenceStats(
                 backend="Local Fallback",

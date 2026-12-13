@@ -30,12 +30,13 @@ STEERING_MIN = 0x40   # 64  (full left, Wheel = 0%)
 STEERING_CENTER = 0x80  # 128 (straight, Wheel = 50%)
 STEERING_MAX = 0xC0   # 192 (full right, Wheel = 100%)
 THROTTLE_STOP = 0x80  # 128 (motor off, Speed = 0%)
+THROTTLE_MAX = 0xFF   # 255 (full forward throttle, Speed = 100%)
 
 
 def encode_drive_packet(
     wheel_pct: float,
     speed_pct: float,
-    throttle_max_delta: int = 32,
+    throttle_max_delta: int = 127,
 ) -> bytes:
     """Encode Wheel (0..100%, 50%=center) and forward Speed (0..100%) into 16-byte UDP packet."""
     w = float(np.clip(wheel_pct, 0.0, 100.0))
@@ -47,9 +48,9 @@ def encode_drive_packet(
     if s <= 0.5:
         throttle_byte = THROTTLE_STOP
     else:
-        max_d = max(1, min(64, int(throttle_max_delta)))
+        max_d = max(1, min(127, int(throttle_max_delta)))
         throttle_byte = int(round(THROTTLE_STOP + (s / 100.0) * max_d))
-        throttle_byte = max(THROTTLE_STOP, min(0xC0, throttle_byte))
+        throttle_byte = max(THROTTLE_STOP, min(THROTTLE_MAX, throttle_byte))
 
     pkt = BASE_PACKET[:]
     pkt[STEERING_BYTE_OFFSET] = steer_byte
@@ -71,7 +72,7 @@ class TechFPVCarDriver(VehicleInterface):
         control_port: int = 23458,
         rtsp_url: str = "rtsp://172.16.11.1/live/ch00_1",
         heartbeat_hz: float = 20.0,
-        throttle_max_delta: int = 32,
+        throttle_max_delta: int = 127,
         steering_trim_pct: float = 0.0,
         speed_scale: float = 1.0,
         config_path: str | Path | None = None,

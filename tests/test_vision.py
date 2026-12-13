@@ -214,3 +214,15 @@ def test_dark_line_on_light_pink_poster_board_auto_polarity() -> None:
     assert res_r.detected is True
     assert res_r.polarity == "dark_on_light"
     assert res_r.lateral_error > 0.15
+
+    # 3. Center dashed line + thicker/longer solid right outer border must stay locked on center
+    tracker_border = LaneTracker()
+    frame_b = np.full((h, w, 3), pink_bgr, dtype=np.uint8)
+    # Solid thick right outer border inside the frame
+    cv2.line(frame_b, (int(w * 0.68), roi_top + 6), (int(w * 0.72), h - 6), black_bgr, 16)
+    # Shorter dashed black centerline in the middle
+    for y0 in range(roi_top + 25, h - 25, 52):
+        cv2.line(frame_b, (w // 2, y0), (w // 2, min(h - 10, y0 + 22)), black_bgr, 10)
+    res_b = tracker_border.process_frame(frame_b)
+    assert res_b.detected is True
+    assert abs(res_b.lateral_error) < 0.15

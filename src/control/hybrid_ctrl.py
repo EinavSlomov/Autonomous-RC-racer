@@ -79,15 +79,15 @@ class HybridController:
 
         self.steering_ema_alpha: float = float(ctrl.get("steering_ema_alpha", 0.45))
         self.speed_ema_alpha: float = float(ctrl.get("speed_ema_alpha", 0.35))
-        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 75.0))
-        self.min_speed_pct: float = float(ctrl.get("min_speed_pct", 18.0))
+        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 100.0))
+        self.min_speed_pct: float = float(ctrl.get("min_speed_pct", 52.0))
         self.steering_gain: float = float(ctrl.get("steering_gain", 1.0))
         self.steering_expo: float = float(ctrl.get("steering_expo", 0.55))
         self.steering_deadzone: float = float(ctrl.get("steering_deadzone", 0.03))
         self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 4.5))
         self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
         self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.30))
-        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 33.0))
+        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 52.0))
 
         # Championship racing-line & asymmetric corner speed profile (hairpin-safe)
         self.apex_bias_ratio: float = float(np.clip(ctrl.get("apex_bias_ratio", 0.08), 0.0, 0.08))
@@ -308,11 +308,11 @@ class HybridController:
             target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
 
-            # Poster-board hairpin grip: taper speed down to ~32-36% when steering > 30% from center
+            # Poster-board hairpin grip: taper speed down to ~52% when steering > 30% from center
             steer_deflect = abs(self._ema_steer)
             if steer_deflect > self.cornering_steer_threshold:
                 t = min(1.0, (steer_deflect - self.cornering_steer_threshold) / max(0.05, 1.0 - self.cornering_steer_threshold))
-                corner_cap = max(self.min_speed_pct, 52.0 - t * (52.0 - self.cornering_min_speed_pct))
+                corner_cap = max(self.min_speed_pct, 80.0 - t * (80.0 - self.cornering_min_speed_pct))
                 target_speed_pct = min(target_speed_pct, corner_cap)
 
             # Decelerate decisively when entering a turn

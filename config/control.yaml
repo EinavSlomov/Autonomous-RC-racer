@@ -4,14 +4,14 @@ pilot_mode: rl
 car_ip: 172.16.11.1
 control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
-car_throttle_max_delta: 32
+car_throttle_max_delta: 127
 hardware_calibration:
   steering_trim_pct: 0.0
   speed_scale: 1.0
 vision:
   roi_bottom_ratio: 0.52
-  trapezoid_top_width_ratio: 0.68
-  trapezoid_bottom_width_ratio: 0.92
+  trapezoid_top_width_ratio: 0.34
+  trapezoid_bottom_width_ratio: 0.48
   polarity_mode: auto
   clahe_clip_limit: 2.5
   clahe_tile_grid_size: 8
@@ -65,8 +65,10 @@ pid:
 control:
   steering_ema_alpha: 0.62
   speed_ema_alpha: 0.35
-  max_speed_cap_pct: 84.0
-  min_speed_pct: 21.0
+  max_speed_cap_pct: 100.0
+  min_speed_pct: 52.0
+  cornering_steer_threshold: 0.30
+  cornering_min_speed_pct: 52.0
   steering_gain: 1.15
   steering_expo: 0.55
   steering_deadzone: 0.03
