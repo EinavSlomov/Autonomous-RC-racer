@@ -46,9 +46,10 @@ class RLPilot:
         self.server_url: str = (env_url or cfg_url).rstrip("/")
         self.model_path = Path(config.get("rl_model_path", model_path))
         ctrl = config.get("control", {})
-        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 100.0))
-        self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.30))
-        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 52.0))
+        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 42.0))
+        self.cruise_speed_pct: float = float(ctrl.get("cruise_speed_pct", 36.0))
+        self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.25))
+        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 28.0))
 
         self._client = httpx.Client(
             timeout=0.10,
@@ -59,11 +60,11 @@ class RLPilot:
         self._remote_fail_streak = 0
         self._remote_retry_after = 0.0
 
-        # Smooth output EMA + slew-rate filter
-        self._steer_ema_alpha: float = 0.72
-        self._speed_ema_alpha: float = 0.45
-        self._steer_slew_per_sec: float = 9.0
-        self._speed_slew_pct_per_sec: float = 65.0
+        # Smooth output EMA + slew-rate filter (roll-proof steering & speed damping)
+        self._steer_ema_alpha: float = 0.48
+        self._speed_ema_alpha: float = 0.35
+        self._steer_slew_per_sec: float = 4.2
+        self._speed_slew_pct_per_sec: float = 35.0
         self._ema_steer: float = 0.0
         self._ema_speed_pct: float = 0.0
 
@@ -103,12 +104,12 @@ class RLPilot:
         )
         self._ema_steer = slew_rate_limit(self._ema_steer, ema_steer_target, self._steer_slew_per_sec, dt_safe)
 
-        # Poster-board hairpin grip: taper speed smoothly down to ~52% when steering > 30% from center
+        # Poster-board hairpin grip: taper speed down to cornering_min_speed_pct when steering > threshold
         steer_deflect = abs(self._ema_steer)
         if steer_deflect > self.cornering_steer_threshold:
             t = min(1.0, (steer_deflect - self.cornering_steer_threshold) / max(0.05, 1.0 - self.cornering_steer_threshold))
-            corner_cap = 80.0 - t * (80.0 - self.cornering_min_speed_pct)
-            raw_speed_pct = min(raw_speed_pct, corner_cap)
+            corner_cap = self.cruise_speed_pct - t * (self.cruise_speed_pct - self.cornering_min_speed_pct)
+            raw_speed_pct = min(raw_speed_pct, max(self.cornering_min_speed_pct, corner_cap))
 
         if self._ema_speed_pct <= 0.0:
             self._ema_speed_pct = raw_speed_pct
@@ -181,8 +182,8 @@ class RLPilot:
             steer_norm = float(np.clip(action[0], -1.0, 1.0))
             speed_norm = float(np.clip(action[1], 0.0, 1.0))
             wheel_pct = float(np.clip(50.0 + steer_norm * 50.0, 0.0, 100.0))
-            cap = min(self.max_speed_cap_pct, 92.0)
-            speed_pct = float(np.clip(75.0 + speed_norm * 17.0, 0.0, cap))
+            cap = float(np.clip(self.max_speed_cap_pct, self.cornering_min_speed_pct, 42.0))
+            speed_pct = float(np.clip(self.cornering_min_speed_pct + speed_norm * (cap - self.cornering_min_speed_pct), 0.0, cap))
             inf_ms = (time.perf_counter() - t0) * 1000.0
             self.last_stats = RLInferenceStats(
                 backend="Local Fallback",

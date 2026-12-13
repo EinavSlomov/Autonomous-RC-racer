@@ -119,10 +119,14 @@ class LaneTracker:
         self.overlay_path_color: tuple[int, int, int] = (int(path_col[0]), int(path_col[1]), int(path_col[2]))
         self.overlay_text_color: tuple[int, int, int] = (int(text_col[0]), int(text_col[1]), int(text_col[2]))
 
-        # Cached homography matrices and trapezoidal ROI masks keyed by (width, height)
+        # Cached homography matrices and trapezoidal ROI masks keyed by (width, height) / (width, roi_h, mode)
         self._homography_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, int]] = {}
-        self._trapezoid_mask_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._trapezoid_mask_cache: dict[tuple[int, int, str], np.ndarray] = {}
         self._ema_poly: np.ndarray | None = None
+        self._last_curvature: float = 0.0
+        self._last_heading_error: float = 0.0
+        self._active_top_ratio: float = self.trapezoid_top_width_ratio
+        self._active_bot_ratio: float = self.trapezoid_bottom_width_ratio
         self._jump_reject_streak: int = 0
         self._total_frames: int = 0
         self._detected_frames: int = 0
@@ -140,15 +144,29 @@ class LaneTracker:
         self._jump_reject_streak = 0
         self._total_frames = 0
         self._detected_frames = 0
+        self._last_curvature = 0.0
+        self._last_heading_error = 0.0
+        self._active_top_ratio = self.trapezoid_top_width_ratio
+        self._active_bot_ratio = self.trapezoid_bottom_width_ratio
 
-    def _get_trapezoid_mask(self, width: int, roi_h: int) -> np.ndarray:
-        """Return cached perspective-matched trapezoidal binary mask for the cropped ROI."""
-        key = (width, roi_h)
+    def _get_trapezoid_mask(self, width: int, roi_h: int, wide_hairpin: bool = False) -> np.ndarray:
+        """Return cached perspective-matched trapezoidal binary mask (widened in tight hairpins)."""
+        mode = "wide" if wide_hairpin else "narrow"
+        key = (width, roi_h, mode)
+        if wide_hairpin:
+            top_r = max(self.trapezoid_top_width_ratio, 0.56)
+            bot_r = max(self.trapezoid_bottom_width_ratio, 0.72)
+        else:
+            top_r = self.trapezoid_top_width_ratio
+            bot_r = self.trapezoid_bottom_width_ratio
+        self._active_top_ratio = top_r
+        self._active_bot_ratio = bot_r
+
         if key in self._trapezoid_mask_cache:
             return self._trapezoid_mask_cache[key]
 
-        top_half = 0.5 * float(np.clip(self.trapezoid_top_width_ratio, 0.2, 0.98))
-        bot_half = 0.5 * float(np.clip(self.trapezoid_bottom_width_ratio, 0.4, 1.0))
+        top_half = 0.5 * float(np.clip(top_r, 0.2, 0.98))
+        bot_half = 0.5 * float(np.clip(bot_r, 0.4, 1.0))
         pts = np.array([
             [int(round(width * (0.5 - top_half))), 0],
             [int(round(width * (0.5 + top_half))), 0],
@@ -396,7 +414,11 @@ class LaneTracker:
         roi_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         # Keep valid ROI pixels >= 1 so pitch-black lines on light poster board are not masked as 0
         roi_clahe = np.maximum(self._clahe.apply(roi_gray), 1)
-        trap_mask = self._get_trapezoid_mask(width, roi_h)
+        wide_hairpin = (
+            self._last_curvature > 0.45
+            or abs(self._last_heading_error) > 0.35
+        )
+        trap_mask = self._get_trapezoid_mask(width, roi_h, wide_hairpin=wide_hairpin)
         roi_masked = cv2.bitwise_and(roi_clahe, trap_mask)
 
         bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
@@ -456,6 +478,8 @@ class LaneTracker:
 
         # Geometric curvature in normalized BEV units
         curvature = float(abs(2.0 * a) / ((1.0 + dx_dy ** 2) ** 1.5) * self.BEV_H)
+        self._last_curvature = curvature
+        self._last_heading_error = heading_error
 
         # Project smooth centerline back to original FPV frame coordinates
         sample_ys = np.linspace(self.BEV_H * 0.08, self.BEV_H * 0.96, 20)
@@ -522,10 +546,10 @@ class LaneTracker:
         out = frame.copy()
         height, width = out.shape[:2]
 
-        # True 4-point Trapezoid ROI polygon matching the perception mask
+        # True 4-point Trapezoid ROI polygon matching the active perception mask
         roi_top_y = result.roi_top_y if result.roi_top_y > 0 else int(round(height * (1.0 - self.roi_bottom_ratio)))
-        top_half = 0.5 * float(np.clip(self.trapezoid_top_width_ratio, 0.2, 0.98))
-        bot_half = 0.5 * float(np.clip(self.trapezoid_bottom_width_ratio, 0.4, 1.0))
+        top_half = 0.5 * float(np.clip(self._active_top_ratio, 0.2, 0.98))
+        bot_half = 0.5 * float(np.clip(self._active_bot_ratio, 0.4, 1.0))
         trap_pts = np.array([
             [int(round(width * (0.5 - top_half))), roi_top_y],
             [int(round(width * (0.5 + top_half))), roi_top_y],

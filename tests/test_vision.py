@@ -226,3 +226,21 @@ def test_dark_line_on_light_pink_poster_board_auto_polarity() -> None:
     res_b = tracker_border.process_frame(frame_b)
     assert res_b.detected is True
     assert abs(res_b.lateral_error) < 0.15
+
+
+def test_adaptive_hairpin_roi_widens_on_sharp_curve() -> None:
+    """ROI trapezoid stays narrow on straights and widens automatically on sharp curves."""
+    tracker = LaneTracker()
+    w, h = 848, 478
+    roi_top = int(round(h * 0.48))
+
+    # Straight line -> narrow ROI
+    frame_s = _make_blank_track_frame(w, h)
+    cv2.line(frame_s, (w // 2, roi_top + 10), (w // 2, h - 10), (245, 245, 245), 14)
+    tracker.process_frame(frame_s)
+    assert tracker._active_top_ratio == pytest.approx(0.34, abs=0.02)
+
+    # Sharp heading/curve -> next frame widens ROI for hairpin visibility
+    tracker._last_curvature = 0.50
+    tracker.process_frame(frame_s)
+    assert tracker._active_top_ratio >= 0.56

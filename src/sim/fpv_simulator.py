@@ -86,7 +86,7 @@ class FPVSimulator:
         self.wheelbase_m = wheelbase_m
         # Calibrated to physical Tech FPV Car (~0.10 m min turning radius / 20 cm diameter)
         self.max_steer_rad = math.radians(48.0)
-        self.max_speed_mps = 2.6
+        self.max_speed_mps = 1.65
         self.surface_theme: str = surface_theme if surface_theme in ("asphalt", "poster_board") else "asphalt"
 
         self._mat_img: np.ndarray = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
@@ -389,8 +389,8 @@ class FPVSimulator:
 
         steer_norm = float(np.clip((wheel_pct - 50.0) / 50.0, -1.0, 1.0))
         target_steer = steer_norm * self.max_steer_rad
-        max_delta_steer = math.radians(240.0) * dt_safe
-        self.steer_rad += float(np.clip(target_steer - self.steer_rad, -max_delta_steer, max_delta_steer))
+        # Smooth steering servo lag + rate limit matched to physical 1:64 RC car
+        self.steer_rad += (target_steer - self.steer_rad) * min(1.0, 10.0 * dt_safe)
 
         target_speed = float(np.clip(speed_pct / 100.0, 0.0, 1.0)) * self.max_speed_mps
         self.speed_mps += (target_speed - self.speed_mps) * min(1.0, 8.0 * dt_safe)

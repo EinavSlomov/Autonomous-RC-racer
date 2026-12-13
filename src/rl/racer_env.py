@@ -146,7 +146,7 @@ class FPVRacerEnv(gym.Env):
         steer_norm = float(np.clip(action[0], -1.0, 1.0))
         speed_norm = float(np.clip(action[1], 0.0, 1.0))
         wheel_pct = 50.0 + steer_norm * 50.0
-        speed_pct = 25.0 + speed_norm * 60.0
+        speed_pct = 28.0 + speed_norm * 14.0
 
         sim_state = self.sim.step(wheel_pct=wheel_pct, speed_pct=speed_pct, dt=1.0 / 30.0)
         self._step_count += 1

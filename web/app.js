@@ -318,6 +318,19 @@ if (el.sliderSpeedScale) {
     sendCalibration();
   });
 }
+const btnAutoTrim = document.getElementById("btn-auto-trim");
+if (btnAutoTrim) {
+  btnAutoTrim.addEventListener("click", async () => {
+    const res = await postJson("/api/auto_trim");
+    if (res && el.badgeCalSaved) {
+      el.badgeCalSaved.classList.remove("hidden");
+      clearTimeout(calBadgeTimer);
+      calBadgeTimer = setTimeout(() => {
+        el.badgeCalSaved.classList.add("hidden");
+      }, 1500);
+    }
+  });
+}
 
 // Manual Drive: Touch Steering Wheel + Tap Buttons + Spring-Back + WASD/123
 let holdSteerDir = 0;

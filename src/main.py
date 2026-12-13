@@ -97,6 +97,14 @@ async def reset_tuner() -> dict:
     return pipeline.get_status()
 
 
+@app.post("/api/auto_trim")
+async def auto_trim() -> dict:
+    trim = pipeline.trigger_auto_trim()
+    status = pipeline.get_status()
+    status["auto_trim_applied"] = trim
+    return status
+
+
 @app.post("/api/estop")
 async def estop_pipeline(req: EstopRequest) -> dict:
     pipeline.emergency_stop(active=req.active)

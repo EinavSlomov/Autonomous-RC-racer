@@ -32,7 +32,7 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
 
     try:
         completed_lap = False
-        for _ in range(1350):  # up to 45 simulated seconds @ 30 FPS for official_mat
+        for _ in range(1800):  # up to 60 simulated seconds @ 30 FPS for official_mat at roll-proof speed
             snap = pipe.step_once(record=True, dt=1.0 / 30.0)
             assert 0.0 <= snap.wheel_pct <= 100.0
             assert 0.0 <= snap.speed_pct <= 100.0
@@ -40,7 +40,7 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
                 completed_lap = True
                 break
 
-        assert completed_lap, "Vehicle did not complete a full simulated lap within 1350 frames"
+        assert completed_lap, "Vehicle did not complete a full simulated lap within 1800 frames"
 
         expected_frames = pipe.recorder.frame_count
         assert expected_frames > 100
@@ -144,7 +144,11 @@ def test_fastapi_endpoints_and_ui_serving() -> None:
         assert r_vid_auto.status_code == 200
         assert r_vid_auto.json()["drive_mode"] == "autonomous"
 
-        # Summary report endpoint responds cleanly
+        # Summary report & auto-trim endpoints respond cleanly
+        r_trim = client.post("/api/auto_trim")
+        assert r_trim.status_code == 200
+        assert "auto_trim_applied" in r_trim.json()
+
         r_rep = client.get("/api/summary/report")
         assert r_rep.status_code == 200
 

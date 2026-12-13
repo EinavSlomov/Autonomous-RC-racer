@@ -77,17 +77,18 @@ class HybridController:
         self.kd: float = float(pid.get("kd", 0.18))
         self.integral_limit: float = float(pid.get("integral_limit", 0.35))
 
-        self.steering_ema_alpha: float = float(ctrl.get("steering_ema_alpha", 0.45))
+        self.steering_ema_alpha: float = float(ctrl.get("steering_ema_alpha", 0.48))
         self.speed_ema_alpha: float = float(ctrl.get("speed_ema_alpha", 0.35))
-        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 100.0))
-        self.min_speed_pct: float = float(ctrl.get("min_speed_pct", 52.0))
-        self.steering_gain: float = float(ctrl.get("steering_gain", 1.0))
-        self.steering_expo: float = float(ctrl.get("steering_expo", 0.55))
+        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 42.0))
+        self.cruise_speed_pct: float = float(ctrl.get("cruise_speed_pct", 36.0))
+        self.min_speed_pct: float = float(ctrl.get("min_speed_pct", 28.0))
+        self.steering_gain: float = float(ctrl.get("steering_gain", 0.80))
+        self.steering_expo: float = float(ctrl.get("steering_expo", 0.65))
         self.steering_deadzone: float = float(ctrl.get("steering_deadzone", 0.03))
-        self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 4.5))
+        self.steering_slew_rate_per_sec: float = float(ctrl.get("steering_slew_rate_per_sec", 4.2))
         self.curvature_speed_gain: float = float(ctrl.get("curvature_speed_gain", 1.6))
-        self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.30))
-        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 52.0))
+        self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.25))
+        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 28.0))
 
         # Championship racing-line & asymmetric corner speed profile (hairpin-safe)
         self.apex_bias_ratio: float = float(np.clip(ctrl.get("apex_bias_ratio", 0.08), 0.0, 0.08))
@@ -287,10 +288,12 @@ class HybridController:
             self._prev_curvature = lane.curvature
 
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
+            lat_rate = abs(derivative)
             base_severity = (
                 lane.curvature * self.curvature_speed_gain
                 + 0.85 * abs(lane.lateral_error)
                 + 0.45 * abs(self._ema_steer)
+                + 0.12 * min(1.0, lat_rate)
             )
             if delta_kappa > 0.008:
                 # Corner entry: curvature increasing -> decelerate proactively
@@ -308,11 +311,11 @@ class HybridController:
             target_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
 
-            # Poster-board hairpin grip: taper speed down to ~52% when steering > 30% from center
+            # Poster-board hairpin grip: taper speed down to cornering_min_speed_pct when steering > threshold
             steer_deflect = abs(self._ema_steer)
             if steer_deflect > self.cornering_steer_threshold:
                 t = min(1.0, (steer_deflect - self.cornering_steer_threshold) / max(0.05, 1.0 - self.cornering_steer_threshold))
-                corner_cap = max(self.min_speed_pct, 80.0 - t * (80.0 - self.cornering_min_speed_pct))
+                corner_cap = max(self.min_speed_pct, self.cruise_speed_pct - t * (self.cruise_speed_pct - self.cornering_min_speed_pct))
                 target_speed_pct = min(target_speed_pct, corner_cap)
 
             # Decelerate decisively when entering a turn
