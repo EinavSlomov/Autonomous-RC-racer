@@ -50,4 +50,8 @@ echo
     fi
 ) &
 
+python -m uvicorn src.ai_server.server:app --host 127.0.0.1 --port 8001 &
+AI_PID=$!
+trap 'kill $AI_PID 2>/dev/null || true' EXIT
+
 exec python -m uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src --reload-dir config --reload-dir web

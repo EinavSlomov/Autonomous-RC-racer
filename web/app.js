@@ -28,6 +28,7 @@ const el = {
   videoField: document.getElementById("video-field"),
   selectLayout: document.getElementById("select-layout"),
   selectVideo: document.getElementById("select-video"),
+  selectPilot: document.getElementById("select-pilot"),
   aiTunerBox: document.getElementById("ai-tuner-box"),
   aiSliders: document.getElementById("ai-sliders"),
   runSummaryBanner: document.getElementById("run-summary-banner"),
@@ -129,6 +130,9 @@ function applyStatus(data) {
 
   if (data.layout && el.selectLayout.value !== data.layout) {
     el.selectLayout.value = data.layout;
+  }
+  if (data.pilot_mode && el.selectPilot && el.selectPilot.value !== data.pilot_mode) {
+    el.selectPilot.value = data.pilot_mode;
   }
 
   if (!state.videosLoaded && Array.isArray(data.available_videos)) {
@@ -235,6 +239,11 @@ el.selectLayout.addEventListener("change", () => {
 el.selectVideo.addEventListener("change", () => {
   postJson("/api/params", { video_name: el.selectVideo.value });
 });
+if (el.selectPilot) {
+  el.selectPilot.addEventListener("change", () => {
+    postJson("/api/params", { pilot_mode: el.selectPilot.value });
+  });
+}
 
 // Sliders (Max Speed Cap, Steering Gain, Steering Expo)
 let paramTimer = null;

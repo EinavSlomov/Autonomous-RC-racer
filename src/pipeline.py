@@ -18,6 +18,7 @@ from src.control.hybrid_ctrl import (
     slew_rate_limit,
 )
 from src.control.online_tuner import OnlineTuner
+from src.control.rl_pilot import RLPilot
 from src.hal.car_driver import MockCarDriver, SimCarDriver, VehicleInterface, create_driver
 from src.logging.race_recorder import RaceRecorder
 from src.sim.fpv_simulator import FPVSimulator
@@ -163,12 +164,14 @@ class RacingPipeline:
         self.simulator = FPVSimulator(layout="official_mat")
         self.tracker = LaneTracker(config_path=self.control_config)
         self.controller = HybridController(config_path=self.control_config)
+        self.rl_pilot = RLPilot(config_path=self.control_config)
         self.tuner = OnlineTuner(config_path=self.control_config)
         self.recorder = RaceRecorder(output_dir=self.output_dir, fps=30.0)
 
         self._lock = threading.RLock()
         self._mode: str = "simulator"
         self._drive_mode: str = "autonomous"
+        self._pilot_mode: str = "rl"  # "rl" (RL-PPO primary) or "classic" (Pure Pursuit + PID baseline)
         self._manual_wheel_norm: float = 0.0
         self._manual_throttle_norm: float = 0.0
         self._manual_steer_smoothed: float = 0.0
@@ -340,14 +343,19 @@ class RacingPipeline:
         steering_expo: float | None = None,
         layout: str | None = None,
         video_name: str | None = None,
+        pilot_mode: str | None = None,
     ) -> None:
-        """Update live tuning sliders or track/video selection."""
+        """Update live tuning sliders, pilot selection, or track/video selection."""
         with self._lock:
             self.controller.update_params(
                 max_speed_cap_pct=max_speed_cap_pct,
                 steering_gain=steering_gain,
                 steering_expo=steering_expo,
             )
+            if max_speed_cap_pct is not None:
+                self.rl_pilot.max_speed_cap_pct = self.controller.max_speed_cap_pct
+            if pilot_mode in ("rl", "classic"):
+                self._pilot_mode = pilot_mode
             if layout and layout != self.simulator.layout:
                 self.simulator.set_layout(layout)
                 self._telemetry.layout = self.simulator.layout
@@ -383,6 +391,7 @@ class RacingPipeline:
         """Start or resume the background autonomous control loop."""
         with self._lock:
             self.controller.set_emergency_stop(False)
+            self.rl_pilot.set_emergency_stop(False)
             self._telemetry.emergency_stopped = False
             self._running = True
             self._telemetry.running = True
@@ -404,6 +413,7 @@ class RacingPipeline:
         """Engage or release Emergency Stop."""
         with self._lock:
             self.controller.set_emergency_stop(active)
+            self.rl_pilot.set_emergency_stop(active)
             self._telemetry.emergency_stopped = active
             if active:
                 self._running = False
@@ -418,7 +428,9 @@ class RacingPipeline:
             self._running = False
             self._telemetry.running = False
             self.controller.set_emergency_stop(False)
+            self.rl_pilot.set_emergency_stop(False)
             self.controller.reset()
+            self.rl_pilot.reset()
             self.tracker.reset()
             self.recorder.stop()
             self.set_mode(self._mode, video_name=self._video_name, layout=self.simulator.layout)
@@ -432,6 +444,7 @@ class RacingPipeline:
             self.recorder.stop()
             self._driver.close()
             self._source.close()
+            self.rl_pilot.close()
 
     def step_once(self, record: bool = True, dt: float | None = None) -> TelemetrySnapshot:
         """Execute one deterministic pipeline tick (also used by E2E tests)."""
@@ -484,7 +497,14 @@ class RacingPipeline:
                         emergency_stopped=False,
                     )
             else:
-                cmd = self.controller.compute(lane, dt=step_dt)
+                if self._pilot_mode == "rl":
+                    cmd = self.rl_pilot.predict(frame)
+                    pilot_label = f"RL-PPO ({self.rl_pilot.last_stats.backend})"
+                    inf_ms = self.rl_pilot.last_stats.inference_ms
+                else:
+                    cmd = self.controller.compute(lane, dt=step_dt)
+                    pilot_label = "Classic Baseline"
+                    inf_ms = 0.0
 
             self._driver.send_command(cmd.wheel_pct, cmd.speed_pct)
             if isinstance(self._driver, SimCarDriver):
@@ -494,8 +514,17 @@ class RacingPipeline:
                     self.controller.reset()
                     self.tracker.reset()
 
+            if self._drive_mode == "manual":
+                pilot_label = "Manual Drive"
+                inf_ms = 0.0
             overlay = self.tracker.draw_overlay(
-                frame, lane, cmd.wheel_pct, cmd.speed_pct, recovering=cmd.recovering
+                frame,
+                lane,
+                cmd.wheel_pct,
+                cmd.speed_pct,
+                recovering=cmd.recovering,
+                pilot_label=pilot_label,
+                inference_ms=inf_ms if self._pilot_mode == "rl" and self._drive_mode != "manual" else None,
             )
             if record:
                 self.recorder.record_frame(
@@ -507,6 +536,8 @@ class RacingPipeline:
                     lane_detected=lane.detected,
                     off_track=(self.simulator.off_track if self._mode == "simulator" else False),
                     lap_count=(self.simulator.lap_count if self._mode == "simulator" else 0),
+                    inference_ms=inf_ms,
+                    pilot_label=pilot_label,
                 )
 
             # Online tuner: intra-lap (every 45 frames) + inter-lap updates
@@ -616,6 +647,13 @@ class RacingPipeline:
             data["max_speed_cap_pct"] = self.controller.max_speed_cap_pct
             data["steering_gain"] = self.controller.steering_gain
             data["steering_expo"] = self.controller.steering_expo
+            data["pilot_mode"] = self._pilot_mode
+            data["pilot_label"] = (
+                f"RL-PPO ({self.rl_pilot.last_stats.backend})"
+                if self._pilot_mode == "rl"
+                else "Classic Baseline"
+            )
+            data["inference_ms"] = self.rl_pilot.last_stats.inference_ms
             data["available_videos"] = self.list_sample_videos()
             data["available_layouts"] = FPVSimulator.available_layouts()
             data["run_summary"] = (

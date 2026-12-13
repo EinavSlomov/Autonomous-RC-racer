@@ -432,6 +432,8 @@ class LaneTracker:
         wheel_pct: float = 50.0,
         speed_pct: float = 0.0,
         recovering: bool = False,
+        pilot_label: str = "",
+        inference_ms: float | None = None,
     ) -> np.ndarray:
         """Render trapezoidal ROI polygon, yellow centerline, and live demo HUD onto a copy of frame."""
         out = frame.copy()
@@ -491,6 +493,9 @@ class LaneTracker:
             (status_text, status_color),
             (f"Lane Lock: {lane_lock_pct:5.1f}% | Vision: {result.process_time_ms:4.1f} ms", (235, 235, 235)),
         ]
+        if pilot_label:
+            inf_txt = f" | Inference: {inference_ms:4.1f} ms" if inference_ms is not None else ""
+            hud_lines.append((f"PILOT: {pilot_label}{inf_txt}", (0, 230, 255)))
         font = cv2.FONT_HERSHEY_SIMPLEX
         scale = 0.62
         thickness = 2

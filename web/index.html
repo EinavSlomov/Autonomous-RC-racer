@@ -207,6 +207,13 @@
         </div>
 
         <div class="drawer-actions">
+          <div class="field field-inline" style="min-width: 190px;">
+            <label for="select-pilot">AI Pilot</label>
+            <select id="select-pilot">
+              <option value="rl">RL-PPO (Primary)</option>
+              <option value="classic">Classic Baseline</option>
+            </select>
+          </div>
           <button id="btn-tuner-reset" class="btn-secondary" type="button">Reset Learned Params</button>
           <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
             Download Race Logs (ZIP)

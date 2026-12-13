@@ -36,6 +36,8 @@ class RaceRecorder:
         self.is_recording: bool = False
         self._frame_size: tuple[int, int] | None = None
         self._vision_times_ms: list[float] = []
+        self._inference_times_ms: list[float] = []
+        self._pilot_label: str = "RL-PPO"
         self._detected_frames: int = 0
         self._off_track_frames: int = 0
         self._max_lap_count: int = 0
@@ -63,6 +65,7 @@ class RaceRecorder:
         self.frame_count = 0
         self.is_recording = True
         self._vision_times_ms = []
+        self._inference_times_ms = []
         self._detected_frames = 0
         self._off_track_frames = 0
         self._max_lap_count = 0
@@ -78,6 +81,8 @@ class RaceRecorder:
         lane_detected: bool = True,
         off_track: bool = False,
         lap_count: int = 0,
+        inference_ms: float = 0.0,
+        pilot_label: str = "RL-PPO",
     ) -> None:
         """Write one synchronized frame + telemetry row."""
         h, w = original_frame.shape[:2]
@@ -100,6 +105,9 @@ class RaceRecorder:
         self._csv_writer.writerow([f"{t:.4f}", self.frame_count, f"{wheel_clamped:.2f}", f"{speed_clamped:.2f}"])
         self.frame_count += 1
         self._vision_times_ms.append(float(vision_ms))
+        if inference_ms > 0.0:
+            self._inference_times_ms.append(float(inference_ms))
+        self._pilot_label = pilot_label
         if lane_detected:
             self._detected_frames += 1
         if off_track:
@@ -112,6 +120,11 @@ class RaceRecorder:
         mean_ms = (
             sum(self._vision_times_ms) / len(self._vision_times_ms)
             if self._vision_times_ms
+            else 0.0
+        )
+        mean_inf_ms = (
+            sum(self._inference_times_ms) / len(self._inference_times_ms)
+            if self._inference_times_ms
             else 0.0
         )
         lane_lock_pct = (
@@ -144,6 +157,8 @@ class RaceRecorder:
             "total_frames": self.frame_count,
             "csv_rows": csv_rows,
             "mean_vision_ms": round(mean_ms, 2),
+            "mean_inference_ms": round(mean_inf_ms, 2),
+            "pilot_label": self._pilot_label,
             "lane_lock_pct": round(lane_lock_pct, 1),
             "completed_laps": self._max_lap_count,
             "off_track_frames": self._off_track_frames,
@@ -186,7 +201,7 @@ class RaceRecorder:
 <body>
   <div class="card">
     <h1>Autonomous FPV RC Racer — Demo Readiness Scorecard</h1>
-    <div class="sub">Generated {ts} &middot; Output: {self.output_dir.name}</div>
+    <div class="sub">Generated {ts} &middot; Output: {self.output_dir.name} &middot; Pilot: {stats['pilot_label']} (Inference: {stats['mean_inference_ms']:.2f} ms)</div>
     <div class="verdict">{stats['verdict']}</div>
     <div class="grid">
       <div class="kpi"><div class="kpi-label">Total Frames</div><div class="kpi-val">{stats['total_frames']}</div></div>

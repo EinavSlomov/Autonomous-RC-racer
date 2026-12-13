@@ -67,6 +67,9 @@ if not "%LAN_IP%"=="" echo       Mobile URL (LAN): http://%LAN_IP%:8000
 echo Press Ctrl+C in this window to stop the server.
 echo.
 
+REM Start external AI Inference Microservice on port 8001 in background
+start "RL-AI-Server" /b "venv\Scripts\python.exe" -m uvicorn src.ai_server.server:app --host 127.0.0.1 --port 8001
+
 REM Open default browser shortly after server starts
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:8000"
 

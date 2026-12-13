@@ -1,6 +1,10 @@
 # Autonomous FPV RC Racer — Vision & Control Configuration
 # Authors: Einav Slomov and Ohad Ben Nun
 
+ai_server_url: "http://127.0.0.1:8001"
+rl_model_path: "models/rl_racer_ppo.zip"
+pilot_mode: "rl"  # "rl" (RL-PPO primary) or "classic" (Pure Pursuit + PID baseline)
+
 vision:
   # Crop bottom 52% of frame to ignore upper background clutter (chairs, desks, feet)
   roi_bottom_ratio: 0.52

@@ -1,0 +1,160 @@
+"""RLPilot: queries external AI inference server (with automatic local PPO fallback)."""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import time
+from typing import Any
+import httpx
+import numpy as np
+import yaml
+
+from src.control.hybrid_ctrl import ControlCommand
+from src.rl.racer_env import preprocess_fpv_obs
+
+
+@dataclass
+class RLInferenceStats:
+    backend: str = "Local Fallback"
+    inference_ms: float = 0.0
+    model_version: str = "rl-ppo-v1"
+    server_url: str = ""
+
+
+class RLPilot:
+    """Autonomous RL-PPO driver using external inference server with local fallback."""
+
+    def __init__(
+        self,
+        config: dict[str, Any] | None = None,
+        config_path: str | Path = "config/control.yaml",
+        model_path: str | Path = "models/rl_racer_ppo.zip",
+    ) -> None:
+        if config is None:
+            cfg_file = Path(config_path)
+            if cfg_file.exists():
+                with cfg_file.open("r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+            else:
+                config = {}
+
+        env_url = os.getenv("AI_SERVER_URL", "").strip()
+        cfg_url = str(config.get("ai_server_url", "http://127.0.0.1:8001")).strip()
+        self.server_url: str = (env_url or cfg_url).rstrip("/")
+        self.model_path = Path(config.get("rl_model_path", model_path))
+        self.max_speed_cap_pct: float = float(config.get("control", {}).get("max_speed_cap_pct", 84.0))
+
+        self._client = httpx.Client(timeout=0.12)
+        self._local_model = None
+        self._emergency_stop = False
+        self._remote_fail_streak = 0
+        self._remote_retry_after = 0.0
+
+        self.last_stats = RLInferenceStats(
+            backend="External Server" if self.server_url else "Local Fallback",
+            server_url=self.server_url,
+        )
+
+    def _ensure_local_model(self):
+        if self._local_model is None and self.model_path.exists():
+            from stable_baselines3 import PPO
+
+            self._local_model = PPO.load(str(self.model_path), device="cpu")
+        return self._local_model
+
+    def set_emergency_stop(self, active: bool) -> None:
+        self._emergency_stop = bool(active)
+
+    def reset(self) -> None:
+        self._remote_fail_streak = 0
+        self._remote_retry_after = 0.0
+
+    def close(self) -> None:
+        self._client.close()
+
+    def predict(self, bgr_frame: np.ndarray) -> ControlCommand:
+        """Compute ControlCommand from raw BGR FPV frame using remote AI server or local PPO."""
+        if self._emergency_stop:
+            return ControlCommand(
+                wheel_pct=50.0,
+                speed_pct=0.0,
+                steering_norm=0.0,
+                throttle_norm=0.0,
+                recovering=False,
+                emergency_stopped=True,
+            )
+
+        obs = preprocess_fpv_obs(bgr_frame)
+
+        # 1. Try external AI inference server if configured and not in backoff
+        now = time.monotonic()
+        if self.server_url and now >= self._remote_retry_after:
+            try:
+                obs_b64 = base64.b64encode(obs.astype(np.float32).tobytes()).decode("ascii")
+                resp = self._client.post(
+                    f"{self.server_url}/predict",
+                    json={"obs_b64": obs_b64, "shape": [84, 84, 1]},
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    wheel_pct = float(np.clip(data["wheel"], 0.0, 100.0))
+                    speed_pct = float(np.clip(data["speed"], 0.0, self.max_speed_cap_pct))
+                    self._remote_fail_streak = 0
+                    self.last_stats = RLInferenceStats(
+                        backend="External Server",
+                        inference_ms=float(data.get("inference_ms", 0.0)),
+                        model_version=str(data.get("model_version", "rl-ppo-v1")),
+                        server_url=self.server_url,
+                    )
+                    return ControlCommand(
+                        wheel_pct=wheel_pct,
+                        speed_pct=speed_pct,
+                        steering_norm=(wheel_pct - 50.0) / 50.0,
+                        throttle_norm=speed_pct / 100.0,
+                        recovering=False,
+                        emergency_stopped=False,
+                    )
+            except Exception:  # noqa: BLE001
+                self._remote_fail_streak += 1
+                if self._remote_fail_streak >= 3:
+                    # Back off remote retries for 5 seconds so local fallback runs at full speed
+                    self._remote_retry_after = now + 5.0
+
+        # 2. Automatic local in-process PPO fallback
+        t0 = time.perf_counter()
+        model = self._ensure_local_model()
+        if model is not None:
+            obs_chw = np.transpose(obs, (2, 0, 1))
+            action, _ = model.predict(obs_chw, deterministic=True)
+            steer_norm = float(np.clip(action[0], -1.0, 1.0))
+            speed_norm = float(np.clip(action[1], 0.0, 1.0))
+            wheel_pct = float(np.clip(50.0 + steer_norm * 50.0, 0.0, 100.0))
+            speed_pct = float(np.clip(25.0 + speed_norm * 60.0, 0.0, self.max_speed_cap_pct))
+            inf_ms = (time.perf_counter() - t0) * 1000.0
+            self.last_stats = RLInferenceStats(
+                backend="Local Fallback",
+                inference_ms=round(inf_ms, 2),
+                model_version="rl-ppo-v1",
+                server_url=self.server_url,
+            )
+            return ControlCommand(
+                wheel_pct=wheel_pct,
+                speed_pct=speed_pct,
+                steering_norm=steer_norm,
+                throttle_norm=speed_pct / 100.0,
+                recovering=False,
+                emergency_stopped=False,
+            )
+
+        # Safe fallback if model file hasn't been trained yet
+        return ControlCommand(
+            wheel_pct=50.0,
+            speed_pct=0.0,
+            steering_norm=0.0,
+            throttle_norm=0.0,
+            recovering=True,
+            emergency_stopped=False,
+        )

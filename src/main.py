@@ -44,6 +44,7 @@ class ParamsRequest(BaseModel):
     steering_expo: float | None = Field(default=None, ge=0.0, le=0.95)
     layout: str | None = None
     video_name: str | None = None
+    pilot_mode: str | None = None
 
 
 class DriveModeRequest(BaseModel):
@@ -185,6 +186,7 @@ async def update_params(req: ParamsRequest) -> dict:
         steering_expo=req.steering_expo,
         layout=req.layout,
         video_name=req.video_name,
+        pilot_mode=req.pilot_mode,
     )
     return pipeline.get_status()
 

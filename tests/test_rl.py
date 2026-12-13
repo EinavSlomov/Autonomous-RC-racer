@@ -1,0 +1,73 @@
+"""Unit and integration tests for FPVRacerEnv, RLPilot, and AI inference server."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from fastapi.testclient import TestClient
+import numpy as np
+import pytest
+
+from src.ai_server.server import app as ai_app
+from src.control.rl_pilot import RLPilot
+from src.rl.racer_env import FPVRacerEnv, preprocess_fpv_obs
+
+
+def test_fpv_racer_env_spaces_and_reward() -> None:
+    """FPVRacerEnv must emit (84, 84, 1) [0..1] vision observations and shaped rewards."""
+    env = FPVRacerEnv(layout="official_mat", max_steps=100, domain_randomization=False)
+    obs, info = env.reset(seed=42, options={"layout": "official_mat", "random_start": False, "clean_obs": True})
+    assert obs.shape == (84, 84, 1)
+    assert obs.dtype == np.float32
+    assert 0.0 <= float(obs.min()) <= float(obs.max()) <= 1.0
+    assert info["layout"] == "official_mat"
+
+    next_obs, reward, terminated, truncated, step_info = env.step(np.array([0.0, 0.5], dtype=np.float32))
+    assert next_obs.shape == (84, 84, 1)
+    assert isinstance(reward, float)
+    assert isinstance(terminated, bool)
+    assert isinstance(truncated, bool)
+    assert 0.0 <= step_info["wheel_pct"] <= 100.0
+    assert 25.0 <= step_info["speed_pct"] <= 85.0
+
+
+def test_rl_pilot_emergency_stop_and_fallback() -> None:
+    """RLPilot must obey E-stop and fall back locally when remote AI server is unreachable."""
+    pilot = RLPilot(config={"ai_server_url": "http://127.0.0.1:59999", "control": {"max_speed_cap_pct": 84.0}})
+    dummy_frame = np.zeros((478, 848, 3), dtype=np.uint8)
+
+    pilot.set_emergency_stop(True)
+    cmd_stop = pilot.predict(dummy_frame)
+    assert cmd_stop.emergency_stopped is True
+    assert cmd_stop.wheel_pct == 50.0
+    assert cmd_stop.speed_pct == 0.0
+
+    pilot.set_emergency_stop(False)
+    cmd_run = pilot.predict(dummy_frame)
+    assert 0.0 <= cmd_run.wheel_pct <= 100.0
+    assert 0.0 <= cmd_run.speed_pct <= 84.0
+    pilot.close()
+
+
+def test_ai_inference_server_predict_endpoint() -> None:
+    """External AI inference /predict endpoint must return valid wheel, speed, and latency."""
+    model_file = Path("models/rl_racer_ppo.zip")
+    if not model_file.exists():
+        pytest.skip("Trained RL model models/rl_racer_ppo.zip not generated yet.")
+
+    frame = np.zeros((478, 848, 3), dtype=np.uint8)
+    obs = preprocess_fpv_obs(frame)
+    obs_b64 = base64.b64encode(obs.astype(np.float32).tobytes()).decode("ascii")
+
+    with TestClient(ai_app) as client:
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["model_loaded"] is True
+
+        r_pred = client.post("/predict", json={"obs_b64": obs_b64, "shape": [84, 84, 1]})
+        assert r_pred.status_code == 200
+        data = r_pred.json()
+        assert 0.0 <= data["wheel"] <= 100.0
+        assert 25.0 <= data["speed"] <= 85.0
+        assert data["inference_ms"] >= 0.0
+        assert data["model_version"] == "rl-ppo-v1"
