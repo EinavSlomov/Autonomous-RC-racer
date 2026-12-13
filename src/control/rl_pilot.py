@@ -12,7 +12,7 @@ import httpx
 import numpy as np
 import yaml
 
-from src.control.hybrid_ctrl import ControlCommand
+from src.control.hybrid_ctrl import ControlCommand, slew_rate_limit
 from src.rl.racer_env import preprocess_fpv_obs
 
 
@@ -42,7 +42,7 @@ class RLPilot:
                 config = {}
 
         env_url = os.getenv("AI_SERVER_URL", "").strip()
-        cfg_url = str(config.get("ai_server_url", "http://127.0.0.1:8001")).strip()
+        cfg_url = str(config.get("ai_server_url", "")).strip()
         self.server_url: str = (env_url or cfg_url).rstrip("/")
         self.model_path = Path(config.get("rl_model_path", model_path))
         self.max_speed_cap_pct: float = float(config.get("control", {}).get("max_speed_cap_pct", 84.0))
@@ -55,6 +55,14 @@ class RLPilot:
         self._emergency_stop = False
         self._remote_fail_streak = 0
         self._remote_retry_after = 0.0
+
+        # Smooth output EMA + slew-rate filter
+        self._steer_ema_alpha: float = 0.72
+        self._speed_ema_alpha: float = 0.45
+        self._steer_slew_per_sec: float = 9.0
+        self._speed_slew_pct_per_sec: float = 65.0
+        self._ema_steer: float = 0.0
+        self._ema_speed_pct: float = 0.0
 
         self.last_stats = RLInferenceStats(
             backend="External Server" if self.server_url else "Local Fallback",
@@ -70,15 +78,48 @@ class RLPilot:
 
     def set_emergency_stop(self, active: bool) -> None:
         self._emergency_stop = bool(active)
+        if self._emergency_stop:
+            self._ema_steer = 0.0
+            self._ema_speed_pct = 0.0
 
     def reset(self) -> None:
         self._remote_fail_streak = 0
         self._remote_retry_after = 0.0
+        self._ema_steer = 0.0
+        self._ema_speed_pct = 0.0
 
     def close(self) -> None:
         self._client.close()
 
-    def predict(self, bgr_frame: np.ndarray) -> ControlCommand:
+    def _smooth_output(self, raw_wheel_pct: float, raw_speed_pct: float, dt: float) -> ControlCommand:
+        """Apply EMA + slew-rate filtering so RL steering and throttle are silky-smooth."""
+        dt_safe = max(1e-3, min(float(dt), 0.2))
+        raw_steer = float(np.clip((raw_wheel_pct - 50.0) / 50.0, -1.0, 1.0))
+        ema_steer_target = float(
+            np.clip(self._steer_ema_alpha * raw_steer + (1.0 - self._steer_ema_alpha) * self._ema_steer, -1.0, 1.0)
+        )
+        self._ema_steer = slew_rate_limit(self._ema_steer, ema_steer_target, self._steer_slew_per_sec, dt_safe)
+
+        if self._ema_speed_pct <= 0.0:
+            self._ema_speed_pct = raw_speed_pct
+        else:
+            ema_spd_target = self._speed_ema_alpha * raw_speed_pct + (1.0 - self._speed_ema_alpha) * self._ema_speed_pct
+            max_delta = self._speed_slew_pct_per_sec * dt_safe
+            delta = float(np.clip(ema_spd_target - self._ema_speed_pct, -max_delta, max_delta))
+            self._ema_speed_pct = float(np.clip(self._ema_speed_pct + delta, 0.0, 100.0))
+
+        wheel_pct = float(np.clip(50.0 + self._ema_steer * 50.0, 0.0, 100.0))
+        speed_pct = float(np.clip(self._ema_speed_pct, 0.0, 100.0))
+        return ControlCommand(
+            wheel_pct=wheel_pct,
+            speed_pct=speed_pct,
+            steering_norm=self._ema_steer,
+            throttle_norm=speed_pct / 100.0,
+            recovering=False,
+            emergency_stopped=False,
+        )
+
+    def predict(self, bgr_frame: np.ndarray, dt: float = 1.0 / 30.0) -> ControlCommand:
         """Compute ControlCommand from raw BGR FPV frame using remote AI server or local PPO."""
         if self._emergency_stop:
             return ControlCommand(
@@ -114,14 +155,7 @@ class RLPilot:
                         model_version=str(data.get("model_version", "rl-ppo-v1")),
                         server_url=self.server_url,
                     )
-                    return ControlCommand(
-                        wheel_pct=wheel_pct,
-                        speed_pct=speed_pct,
-                        steering_norm=(wheel_pct - 50.0) / 50.0,
-                        throttle_norm=speed_pct / 100.0,
-                        recovering=False,
-                        emergency_stopped=False,
-                    )
+                    return self._smooth_output(wheel_pct, speed_pct, dt)
             except Exception:  # noqa: BLE001
                 self._remote_fail_streak += 1
                 if self._remote_fail_streak >= 3:
@@ -146,14 +180,7 @@ class RLPilot:
                 model_version="rl-ppo-v1",
                 server_url=self.server_url,
             )
-            return ControlCommand(
-                wheel_pct=wheel_pct,
-                speed_pct=speed_pct,
-                steering_norm=steer_norm,
-                throttle_norm=speed_pct / 100.0,
-                recovering=False,
-                emergency_stopped=False,
-            )
+            return self._smooth_output(wheel_pct, speed_pct, dt)
 
         # Safe fallback if model file hasn't been trained yet
         return ControlCommand(

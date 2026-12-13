@@ -5,13 +5,11 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
-import socket
 from typing import AsyncGenerator
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-import segno
 
 from src.pipeline import RacingPipeline
 
@@ -60,56 +58,6 @@ class EstopRequest(BaseModel):
     active: bool = True
 
 
-def _is_virtual_wsl_ip(ip: str) -> bool:
-    """Detect common WSL2 / Hyper-V / Docker virtual bridge gateway IPs (172.16-31.*.1)."""
-    parts = ip.split(".")
-    if len(parts) != 4:
-        return False
-    try:
-        a, b, _, d = (int(p) for p in parts)
-    except ValueError:
-        return False
-    return a == 172 and 16 <= b <= 31 and d == 1
-
-
-def _get_lan_ip() -> str:
-    """Detect the host's primary Wi-Fi/Ethernet LAN IPv4 address (ignoring virtual WSL/Hyper-V)."""
-    candidates: list[str] = []
-
-    for target in ("8.8.8.8", "192.168.1.1"):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect((target, 80))
-            ip = sock.getsockname()[0]
-            if ip and not ip.startswith(("127.", "169.254.")):
-                candidates.append(ip)
-        except OSError:
-            pass
-        finally:
-            sock.close()
-
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = str(info[4][0])
-            if ip and not ip.startswith(("127.", "169.254.")):
-                candidates.append(ip)
-    except OSError:
-        pass
-
-    # Filter out virtual WSL/Hyper-V gateways first
-    physical = [ip for ip in candidates if not _is_virtual_wsl_ip(ip)]
-    pool = physical or candidates
-    if not pool:
-        return "127.0.0.1"
-
-    # Prefer 192.168.* (Wi-Fi/Android hotspot), then 172.20.10.* (iPhone hotspot), then 10.* (LAN)
-    for prefix in ("192.168.", "172.20.10.", "10."):
-        for ip in pool:
-            if ip.startswith(prefix):
-                return ip
-    return pool[0]
-
-
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     index_file = WEB_DIR / "index.html"
@@ -121,22 +69,6 @@ async def index() -> HTMLResponse:
 @app.get("/api/status")
 async def get_status() -> dict:
     return pipeline.get_status()
-
-
-@app.get("/api/connect-info")
-async def get_connect_info(request: Request) -> dict:
-    """Return local LAN URL and inline SVG QR code for 1-scan smartphone connection."""
-    lan_ip = _get_lan_ip()
-    port = request.url.port or 8000
-    url = f"http://{lan_ip}:{port}"
-    qr = segno.make(url)
-    qr_svg = qr.svg_inline(scale=5, border=3, dark="#1F2937", light="#FFFDF9")
-    return {
-        "url": url,
-        "lan_ip": lan_ip,
-        "port": port,
-        "qr_svg": qr_svg,
-    }
 
 
 @app.post("/api/start")

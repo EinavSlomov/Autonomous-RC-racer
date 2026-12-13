@@ -62,13 +62,14 @@ if %errorlevel% neq 0 (
     echo       Adding Windows Firewall inbound rule for port 8000 ^(AutonomousRacer8000^)...
     netsh advfirewall firewall add rule name="AutonomousRacer8000" dir=in action=allow protocol=TCP localport=8000 >nul 2>&1
 )
-for /f "delims=" %%i in ('"venv\Scripts\python.exe" -c "from src.main import _get_lan_ip; print(_get_lan_ip())" 2^>nul') do set "LAN_IP=%%i"
-if not "%LAN_IP%"=="" echo       Mobile URL (LAN): http://%LAN_IP%:8000
 echo Press Ctrl+C in this window to stop the server.
 echo.
 
-REM Start external AI Inference Microservice on port 8001 in background
-start "RL-AI-Server" /b "venv\Scripts\python.exe" -m uvicorn src.ai_server.server:app --host 127.0.0.1 --port 8001
+REM Start external AI Inference Server only if AI_SERVER_URL is explicitly configured
+if not "%AI_SERVER_URL%"=="" (
+    echo Starting External AI Inference Server on port 8001...
+    start "RL-AI-Server" /b "venv\Scripts\python.exe" -m uvicorn src.ai_server.server:app --host 127.0.0.1 --port 8001
+)
 
 REM Open default browser shortly after server starts
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:8000"

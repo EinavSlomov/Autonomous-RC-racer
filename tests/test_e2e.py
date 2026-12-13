@@ -114,12 +114,6 @@ def test_fastapi_endpoints_and_ui_serving() -> None:
         assert r_rel.status_code == 200
         assert r_rel.json()["emergency_stopped"] is False
 
-        r_qr = client.get("/api/connect-info")
-        assert r_qr.status_code == 200
-        qr_data = r_qr.json()
-        assert qr_data["url"].startswith("http://")
-        assert "<svg" in qr_data["qr_svg"]
-
         r_dm = client.post("/api/drive-mode", json={"drive_mode": "manual"})
         assert r_dm.status_code == 200
         assert r_dm.json()["drive_mode"] == "manual"

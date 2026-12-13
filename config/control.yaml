@@ -1,7 +1,7 @@
 # Autonomous FPV RC Racer — Vision & Control Configuration
 # Authors: Einav Slomov and Ohad Ben Nun
 
-ai_server_url: "http://127.0.0.1:8001"
+ai_server_url: ""  # Empty = <1.5ms in-process RL inference; set URL or AI_SERVER_URL env var for remote server
 rl_model_path: "models/rl_racer_ppo.zip"
 pilot_mode: "rl"  # "rl" (RL-PPO primary) or "classic" (Pure Pursuit + PID baseline)
 

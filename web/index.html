@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body>
   <div class="studio-shell">
@@ -36,9 +36,8 @@
         <button id="btn-reset" class="btn-secondary" type="button" title="Reset Run">&#8634; Reset</button>
       </div>
 
-      <!-- Right Zone: Phone QR & Emergency Stop -->
+      <!-- Right Zone: Emergency Stop -->
       <div class="topbar-right">
-        <button id="btn-connect-phone" class="btn-secondary desktop-only" type="button">&#128241; Phone</button>
         <button id="btn-estop" class="btn-estop" type="button">&#128721; STOP</button>
       </div>
     </header>
@@ -128,8 +127,7 @@
       <div class="card-header">
         <h2>Manual Driving Console</h2>
         <div class="manual-badges">
-          <span class="badge badge-idle">WASD / Arrows &middot; Space = E-Stop</span>
-          <button id="btn-gyro" class="btn-gyro" type="button">Enable Phone Tilt</button>
+          <span class="badge badge-idle">1/2/3 Gears &middot; A/D Steer &middot; Space = E-Stop</span>
         </div>
       </div>
 
@@ -219,23 +217,6 @@
     </details>
   </div>
 
-  <!-- 1-Scan Smartphone Connection Modal -->
-  <div id="qr-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-title">
-    <div class="card modal-card">
-      <div class="card-header">
-        <h2 id="qr-title">Connect Smartphone (1-Scan)</h2>
-        <button id="btn-close-qr" class="btn-secondary" type="button">Close</button>
-      </div>
-      <p class="modal-desc">Ensure phone &amp; PC are on the same Wi-Fi or Mobile Hotspot (if blocked, allow Python in Windows Firewall).</p>
-      <div id="qr-container" class="qr-container">Loading QR...</div>
-      <div class="qr-copy-row">
-        <input id="qr-url-text" class="qr-url-input" type="text" readonly value="http://localhost:8000" aria-label="Mobile URL" />
-        <button id="btn-copy-url" class="btn-primary" type="button">Copy Link</button>
-      </div>
-      <a id="qr-url-link" class="qr-url" href="#" target="_blank" rel="noopener">Open Mobile Controller</a>
-    </div>
-  </div>
-
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

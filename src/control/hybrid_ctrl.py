@@ -200,6 +200,10 @@ class HybridController:
                 lane_valid = False
 
         if lane_valid:
+            if self._recovery_active or self._lost_frames > 0:
+                # Clear integral/derivative windup upon re-acquiring the centerline
+                self._integral = 0.0
+                self._prev_error = lane.lateral_error + 0.35 * lane.heading_error
             self._lost_frames = 0
             self._recovery_active = False
             self._recovery_cum_heading_rad = 0.0
@@ -347,8 +351,9 @@ class HybridController:
                 self._ema_steer = float(np.clip(hold_steer, -1.0, 1.0))
                 self._ema_speed_pct = float(np.clip(crawl, 0.0, 100.0))
             else:
-                # Brief coasting through a dash gap using previous smoothed steering
+                # Brief coasting through a dash gap with gentle steering damping
                 recovering = False
+                self._ema_steer *= 0.90
                 self._ema_speed_pct = float(
                     np.clip(self._ema_speed_pct * 0.92, self.min_speed_pct, self.max_speed_cap_pct)
                 )

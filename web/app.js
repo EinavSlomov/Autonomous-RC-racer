@@ -1,4 +1,4 @@
-// Warm Daylight Racing Studio — Frontend Controller (Autonomous + Manual + 1-Scan QR)
+// Warm Daylight Racing Studio — Frontend Controller (Autonomous + Manual)
 
 const state = {
   running: false,
@@ -9,9 +9,7 @@ const state = {
   manualWheelNorm: 0.0,
   manualThrottleNorm: 0.0,
   manualThrottleTarget: 0.0,
-  keyAccelerating: false,
   wheelDragging: false,
-  gyroEnabled: false,
   keysDown: new Set(),
 };
 
@@ -57,14 +55,6 @@ const el = {
   btnSteerRight: document.getElementById("btn-steer-right"),
   labelManualThrottle: document.getElementById("label-manual-throttle"),
   gearBtns: document.querySelectorAll(".gear-btn"),
-  btnGyro: document.getElementById("btn-gyro"),
-  btnConnectPhone: document.getElementById("btn-connect-phone"),
-  btnCloseQr: document.getElementById("btn-close-qr"),
-  qrModal: document.getElementById("qr-modal"),
-  qrContainer: document.getElementById("qr-container"),
-  qrUrlText: document.getElementById("qr-url-text"),
-  qrUrlLink: document.getElementById("qr-url-link"),
-  btnCopyUrl: document.getElementById("btn-copy-url"),
 };
 
 async function postJson(url, body = {}) {
@@ -281,43 +271,7 @@ el.sliderExpo.addEventListener("input", () => {
   sendSliders();
 });
 
-// 1-Scan QR Code Modal
-el.btnConnectPhone.addEventListener("click", async () => {
-  el.qrModal.classList.remove("hidden");
-  el.qrContainer.textContent = "Generating QR code...";
-  try {
-    const res = await fetch("/api/connect-info");
-    if (res.ok) {
-      const info = await res.json();
-      el.qrContainer.innerHTML = info.qr_svg || "";
-      if (el.qrUrlText) el.qrUrlText.value = info.url;
-      el.qrUrlLink.href = info.url;
-      el.qrUrlLink.textContent = info.url;
-    } else {
-      el.qrContainer.textContent = "Server returned an error fetching connect info.";
-    }
-  } catch (_) {
-    el.qrContainer.textContent = "Could not load QR code.";
-  }
-});
-el.btnCloseQr.addEventListener("click", () => el.qrModal.classList.add("hidden"));
-el.qrModal.addEventListener("click", (evt) => {
-  if (evt.target === el.qrModal) el.qrModal.classList.add("hidden");
-});
-if (el.btnCopyUrl) {
-  el.btnCopyUrl.addEventListener("click", async () => {
-    const text = el.qrUrlText ? el.qrUrlText.value : el.qrUrlLink.href;
-    try {
-      await navigator.clipboard.writeText(text);
-      el.btnCopyUrl.textContent = "Copied!";
-      setTimeout(() => { el.btnCopyUrl.textContent = "Copy Link"; }, 1500);
-    } catch (_) {
-      if (el.qrUrlText) el.qrUrlText.select();
-    }
-  });
-}
-
-// Manual Drive: Touch Steering Wheel + Tap Buttons + Spring-Back + WASD + Gyro
+// Manual Drive: Touch Steering Wheel + Tap Buttons + Spring-Back + WASD/123
 let holdSteerDir = 0;
 
 function updateWheelVisual() {
@@ -444,28 +398,6 @@ window.addEventListener("keyup", (e) => {
   }
 });
 
-// Optional Phone Tilt / Gyro steering
-el.btnGyro.addEventListener("click", async () => {
-  if (!state.gyroEnabled && typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-    try {
-      const perm = await DeviceOrientationEvent.requestPermission();
-      if (perm !== "granted") return;
-    } catch (_) {
-      return;
-    }
-  }
-  state.gyroEnabled = !state.gyroEnabled;
-  el.btnGyro.classList.toggle("active", state.gyroEnabled);
-  el.btnGyro.textContent = state.gyroEnabled ? "Phone Tilt: ON" : "Enable Phone Tilt";
-});
-
-window.addEventListener("deviceorientation", (e) => {
-  if (!state.gyroEnabled || state.driveMode !== "manual" || state.wheelDragging) return;
-  const tilt = Number(e.gamma ?? 0); // -90..90 deg
-  state.manualWheelNorm = Math.max(-1, Math.min(1, tilt / 35));
-  updateWheelVisual();
-});
-
 // Smooth 25Hz manual input loop + spring-back auto-centering
 setInterval(() => {
   if (state.driveMode !== "manual") return;
@@ -479,7 +411,7 @@ setInterval(() => {
     state.manualWheelNorm = Math.max(-1, state.manualWheelNorm - 0.14);
   } else if (right && !left) {
     state.manualWheelNorm = Math.min(1, state.manualWheelNorm + 0.14);
-  } else if (!state.wheelDragging && !state.gyroEnabled) {
+  } else if (!state.wheelDragging) {
     // Smooth spring-back toward center
     state.manualWheelNorm *= 0.72;
     if (Math.abs(state.manualWheelNorm) < 0.015) state.manualWheelNorm = 0;

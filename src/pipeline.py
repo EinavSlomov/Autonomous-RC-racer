@@ -285,6 +285,7 @@ class RacingPipeline:
             self.recorder.stop()
             self.tracker.reset()
             self.controller.reset()
+            self.rl_pilot.reset()
 
             self._mode = mode
             if layout and layout in FPVSimulator.available_layouts():
@@ -358,6 +359,9 @@ class RacingPipeline:
                 self._pilot_mode = pilot_mode
             if layout and layout != self.simulator.layout:
                 self.simulator.set_layout(layout)
+                self.tracker.reset()
+                self.controller.reset()
+                self.rl_pilot.reset()
                 self._telemetry.layout = self.simulator.layout
                 if not self._running:
                     self._render_idle_preview()
@@ -498,7 +502,7 @@ class RacingPipeline:
                     )
             else:
                 if self._pilot_mode == "rl":
-                    cmd = self.rl_pilot.predict(frame)
+                    cmd = self.rl_pilot.predict(frame, dt=step_dt)
                     pilot_label = f"RL-PPO ({self.rl_pilot.last_stats.backend})"
                     inf_ms = self.rl_pilot.last_stats.inference_ms
                 else:
