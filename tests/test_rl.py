@@ -45,7 +45,7 @@ def test_rl_pilot_emergency_stop_and_fallback() -> None:
     pilot.set_emergency_stop(False)
     cmd_run = pilot.predict(dummy_frame)
     assert 0.0 <= cmd_run.wheel_pct <= 100.0
-    assert 0.0 <= cmd_run.speed_pct <= 84.0
+    assert 0.0 <= cmd_run.speed_pct <= 92.0
     pilot.close()
 
 
@@ -68,6 +68,17 @@ def test_ai_inference_server_predict_endpoint() -> None:
         assert r_pred.status_code == 200
         data = r_pred.json()
         assert 0.0 <= data["wheel"] <= 100.0
-        assert 25.0 <= data["speed"] <= 85.0
+        assert 38.0 <= data["speed"] <= 92.0
         assert data["inference_ms"] >= 0.0
         assert data["model_version"] == "rl-ppo-v1"
+
+        raw_u8 = (obs[:, :, 0] * 255.0).astype(np.uint8).tobytes()
+        r_bin = client.post(
+            "/predict",
+            content=raw_u8,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert r_bin.status_code == 200
+        bin_data = r_bin.json()
+        assert 0.0 <= bin_data["wheel"] <= 100.0
+        assert 38.0 <= bin_data["speed"] <= 92.0

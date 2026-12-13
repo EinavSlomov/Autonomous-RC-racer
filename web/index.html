@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <div class="studio-shell">
@@ -22,6 +22,11 @@
         <div id="drive-mode-switcher" class="mode-switcher" role="group" aria-label="Drive Mode">
           <button class="drive-btn active" data-drive="autonomous">AI</button>
           <button class="drive-btn" data-drive="manual">Manual</button>
+        </div>
+
+        <div id="pilot-switcher" class="mode-switcher" role="group" aria-label="AI Pilot">
+          <button class="pilot-btn active" data-pilot="rl">&#129504; RL Model</button>
+          <button class="pilot-btn" data-pilot="classic">&#128208; Classic</button>
         </div>
       </div>
 
@@ -240,6 +245,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

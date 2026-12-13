@@ -47,7 +47,10 @@ class RLPilot:
         self.model_path = Path(config.get("rl_model_path", model_path))
         self.max_speed_cap_pct: float = float(config.get("control", {}).get("max_speed_cap_pct", 84.0))
 
-        self._client = httpx.Client(timeout=0.12)
+        self._client = httpx.Client(
+            timeout=0.10,
+            limits=httpx.Limits(max_keepalive_connections=4, max_connections=8),
+        )
         self._local_model = None
         self._emergency_stop = False
         self._remote_fail_streak = 0
@@ -89,19 +92,21 @@ class RLPilot:
 
         obs = preprocess_fpv_obs(bgr_frame)
 
-        # 1. Try external AI inference server if configured and not in backoff
+        # 1. Try external AI inference server via compact 84x84 uint8 bytes
         now = time.monotonic()
         if self.server_url and now >= self._remote_retry_after:
             try:
-                obs_b64 = base64.b64encode(obs.astype(np.float32).tobytes()).decode("ascii")
+                raw_u8 = np.clip(obs[:, :, 0] * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
                 resp = self._client.post(
                     f"{self.server_url}/predict",
-                    json={"obs_b64": obs_b64, "shape": [84, 84, 1]},
+                    content=raw_u8,
+                    headers={"Content-Type": "application/octet-stream"},
                 )
                 if resp.status_code == 200:
                     data = resp.json()
                     wheel_pct = float(np.clip(data["wheel"], 0.0, 100.0))
-                    speed_pct = float(np.clip(data["speed"], 0.0, self.max_speed_cap_pct))
+                    cap = max(self.max_speed_cap_pct, 92.0) if self.max_speed_cap_pct >= 84.0 else self.max_speed_cap_pct
+                    speed_pct = float(np.clip(data["speed"], 0.0, cap))
                     self._remote_fail_streak = 0
                     self.last_stats = RLInferenceStats(
                         backend="External Server",
@@ -132,7 +137,8 @@ class RLPilot:
             steer_norm = float(np.clip(action[0], -1.0, 1.0))
             speed_norm = float(np.clip(action[1], 0.0, 1.0))
             wheel_pct = float(np.clip(50.0 + steer_norm * 50.0, 0.0, 100.0))
-            speed_pct = float(np.clip(25.0 + speed_norm * 60.0, 0.0, self.max_speed_cap_pct))
+            cap = max(self.max_speed_cap_pct, 92.0) if self.max_speed_cap_pct >= 84.0 else self.max_speed_cap_pct
+            speed_pct = float(np.clip(38.0 + speed_norm * 54.0, 0.0, cap))
             inf_ms = (time.perf_counter() - t0) * 1000.0
             self.last_stats = RLInferenceStats(
                 backend="Local Fallback",

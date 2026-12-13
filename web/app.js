@@ -24,6 +24,8 @@ const el = {
   modeBtns: document.querySelectorAll(".mode-btn"),
   driveModeSwitcher: document.getElementById("drive-mode-switcher"),
   driveBtns: document.querySelectorAll(".drive-btn"),
+  pilotSwitcher: document.getElementById("pilot-switcher"),
+  pilotBtns: document.querySelectorAll(".pilot-btn"),
   layoutField: document.getElementById("layout-field"),
   videoField: document.getElementById("video-field"),
   selectLayout: document.getElementById("select-layout"),
@@ -106,6 +108,7 @@ function applyStatus(data) {
   }
 
   const isManualActive = !isVideoMode && state.driveMode === "manual";
+  if (el.pilotSwitcher) el.pilotSwitcher.classList.toggle("hidden", isManualActive);
   el.manualPanel.classList.toggle("hidden", !isManualActive);
   document.body.classList.toggle("manual-active", isManualActive);
 
@@ -131,8 +134,13 @@ function applyStatus(data) {
   if (data.layout && el.selectLayout.value !== data.layout) {
     el.selectLayout.value = data.layout;
   }
-  if (data.pilot_mode && el.selectPilot && el.selectPilot.value !== data.pilot_mode) {
-    el.selectPilot.value = data.pilot_mode;
+  if (data.pilot_mode) {
+    if (el.selectPilot && el.selectPilot.value !== data.pilot_mode) {
+      el.selectPilot.value = data.pilot_mode;
+    }
+    el.pilotBtns.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.pilot === data.pilot_mode);
+    });
   }
 
   if (!state.videosLoaded && Array.isArray(data.available_videos)) {
@@ -244,6 +252,11 @@ if (el.selectPilot) {
     postJson("/api/params", { pilot_mode: el.selectPilot.value });
   });
 }
+el.pilotBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    postJson("/api/params", { pilot_mode: btn.dataset.pilot });
+  });
+});
 
 // Sliders (Max Speed Cap, Steering Gain, Steering Expo)
 let paramTimer = null;

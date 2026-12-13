@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import time
 from typing import AsyncGenerator
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 import numpy as np
 from pydantic import BaseModel
 from stable_baselines3 import PPO
@@ -62,26 +62,35 @@ async def health() -> dict:
 
 
 @app.post("/predict", response_model=PredictResponse)
-async def predict(req: PredictRequest) -> PredictResponse:
+async def predict(request: Request) -> PredictResponse:
     t0 = time.perf_counter()
     model = _load_model()
     if model is None:
         raise HTTPException(status_code=503, detail=f"Trained RL model not found at {MODEL_PATH}")
 
-    if req.obs_b64 is not None:
-        raw = base64.b64decode(req.obs_b64)
-        obs = np.frombuffer(raw, dtype=np.float32).reshape(tuple(req.shape))
-    elif req.obs_list is not None:
-        obs = np.array(req.obs_list, dtype=np.float32).reshape(tuple(req.shape))
+    ctype = request.headers.get("content-type", "")
+    if "application/octet-stream" in ctype:
+        raw = await request.body()
+        if len(raw) != 84 * 84:
+            raise HTTPException(status_code=400, detail=f"Expected 7056 uint8 bytes, got {len(raw)}")
+        obs_chw = (np.frombuffer(raw, dtype=np.uint8).reshape((1, 84, 84)).astype(np.float32)) / 255.0
     else:
-        raise HTTPException(status_code=400, detail="Provide either obs_b64 or obs_list")
+        payload = await request.json()
+        req = PredictRequest(**payload)
+        if req.obs_b64 is not None:
+            raw = base64.b64decode(req.obs_b64)
+            obs = np.frombuffer(raw, dtype=np.float32).reshape(tuple(req.shape))
+        elif req.obs_list is not None:
+            obs = np.array(req.obs_list, dtype=np.float32).reshape(tuple(req.shape))
+        else:
+            raise HTTPException(status_code=400, detail="Provide either obs_b64 or obs_list")
+        obs_chw = np.transpose(obs, (2, 0, 1)) if obs.ndim == 3 and obs.shape[-1] == 1 else obs
 
-    obs_chw = np.transpose(obs, (2, 0, 1)) if obs.ndim == 3 and obs.shape[-1] == 1 else obs
     action, _ = model.predict(obs_chw, deterministic=True)
     steer_norm = float(np.clip(action[0], -1.0, 1.0))
     speed_norm = float(np.clip(action[1], 0.0, 1.0))
     wheel_pct = float(np.clip(50.0 + steer_norm * 50.0, 0.0, 100.0))
-    speed_pct = float(np.clip(25.0 + speed_norm * 60.0, 0.0, 100.0))
+    speed_pct = float(np.clip(38.0 + speed_norm * 54.0, 0.0, 100.0))
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return PredictResponse(

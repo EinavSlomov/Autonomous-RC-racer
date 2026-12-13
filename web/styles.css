@@ -105,7 +105,8 @@ body {
 }
 
 .mode-btn,
-.drive-btn {
+.drive-btn,
+.pilot-btn {
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -125,6 +126,11 @@ body {
 
 .drive-btn.active {
   background: var(--amber-steer);
+  color: #FFFFFF;
+}
+
+.pilot-btn.active {
+  background: var(--sage-status);
   color: #FFFFFF;
 }
 
@@ -826,7 +832,8 @@ input[type="range"] {
   }
 
   .mode-btn,
-  .drive-btn {
+  .drive-btn,
+  .pilot-btn {
     padding: 5px 8px;
     min-height: 32px;
     font-size: 0.75rem;
