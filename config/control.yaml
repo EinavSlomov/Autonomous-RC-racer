@@ -24,6 +24,7 @@ vision:
   trapezoid_bottom_width_ratio: 0.92
 
   # High-contrast Grayscale + CLAHE + Adaptive Thresholding
+  polarity_mode: "auto"  # "auto" | "light_on_dark" | "dark_on_light" (pink/light poster board + black lines)
   clahe_clip_limit: 2.5
   clahe_tile_grid_size: 8
   white_min_threshold: 165

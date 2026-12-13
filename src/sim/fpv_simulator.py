@@ -77,11 +77,17 @@ class FPVSimulator:
     MINIMAP_W = 285
     MINIMAP_H = 380
 
-    def __init__(self, layout: str = "official_mat", wheelbase_m: float = 0.11) -> None:
+    def __init__(
+        self,
+        layout: str = "official_mat",
+        wheelbase_m: float = 0.11,
+        surface_theme: str = "asphalt",
+    ) -> None:
         self.wheelbase_m = wheelbase_m
         # Calibrated to physical Tech FPV Car (~0.10 m min turning radius / 20 cm diameter)
         self.max_steer_rad = math.radians(48.0)
         self.max_speed_mps = 2.6
+        self.surface_theme: str = surface_theme if surface_theme in ("asphalt", "poster_board") else "asphalt"
 
         self._mat_img: np.ndarray = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
         self._minimap_base: np.ndarray = np.zeros((self.MINIMAP_H, self.MINIMAP_W, 3), dtype=np.uint8)
@@ -115,6 +121,13 @@ class FPVSimulator:
         """Current normalized progress [0.0, 1.0) along the active track centerline."""
         n = len(self._centerline_px)
         return (self._last_idx / float(n)) if n > 0 else 0.0
+
+    def set_surface_theme(self, theme: str) -> None:
+        """Switch track visual theme (`asphalt` or `poster_board`) and re-render mat if changed."""
+        norm_theme = theme if theme in ("asphalt", "poster_board") else "asphalt"
+        if norm_theme != self.surface_theme:
+            self.surface_theme = norm_theme
+            self._render_mat()
 
     def set_layout(self, layout: str) -> None:
         """Switch track layout (`official_mat`, `hairpins`, `chicane`) and reset pose."""
@@ -251,61 +264,102 @@ class FPVSimulator:
                 self._minimap_base = cv2.resize(self._mat_img, (self.MINIMAP_W, self.MINIMAP_H), interpolation=cv2.INTER_AREA)
                 return
 
-        # 1. Textured sage-green infield turf
+        # 1. Surface theme: light pink poster board ("poster_board") vs sage-green + dark asphalt ("asphalt")
         mat = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
-        mat[:, :] = (76, 116, 72)
-        for stripe_y in range(0, self.MAT_H_PX, 80):
-            cv2.rectangle(mat, (0, stripe_y), (self.MAT_W_PX, stripe_y + 40), (82, 124, 78), -1)
-
         rng = np.random.default_rng(42)
-        turf_noise = rng.integers(-6, 7, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
-        mat = np.clip(mat.astype(np.int16) + turf_noise, 0, 255).astype(np.uint8)
-
-        if self.layout == "official_mat":
-            self._draw_mat_details(mat)
-
         pts = self._centerline_px.astype(np.int32)
         n = len(pts)
 
-        # 2. Alternating red/white curbs along track border
-        curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 22
-        seg_len = 9
-        for i in range(0, n, seg_len):
-            j = (i + seg_len) % n
-            is_red = (i // seg_len) % 2 == 0
-            color = (35, 35, 205) if is_red else (238, 238, 238)
-            cv2.line(mat, tuple(pts[i]), tuple(pts[j]), color, curb_thickness, lineType=cv2.LINE_AA)
+        if self.surface_theme == "poster_board":
+            # Light pink poster board ("פלקט") with subtle paper grain + black marker lines
+            mat[:, :] = (194, 182, 232)
+            paper_noise = rng.integers(-5, 6, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
+            mat = np.clip(mat.astype(np.int16) + paper_noise, 0, 255).astype(np.uint8)
 
-        # 3. Dark asphalt track surface
-        cv2.polylines(
-            mat,
-            [pts.reshape(-1, 1, 2)],
-            isClosed=True,
-            color=(42, 42, 46),
-            thickness=self.TRACK_HALF_WIDTH_PX * 2,
-            lineType=cv2.LINE_AA,
-        )
+            # Black marker outer track borders + pink interior roadbed
+            cv2.polylines(
+                mat,
+                [pts.reshape(-1, 1, 2)],
+                isClosed=True,
+                color=(34, 34, 38),
+                thickness=self.TRACK_HALF_WIDTH_PX * 2 + 12,
+                lineType=cv2.LINE_AA,
+            )
+            cv2.polylines(
+                mat,
+                [pts.reshape(-1, 1, 2)],
+                isClosed=True,
+                color=(194, 182, 232),
+                thickness=self.TRACK_HALF_WIDTH_PX * 2 - 4,
+                lineType=cv2.LINE_AA,
+            )
 
-        # 4. Yellow transverse road markings on upper-middle straight (official_mat)
-        if self.layout == "official_mat":
-            for yx in range(490, 670, 26):
-                cv2.line(mat, (yx, 405), (yx, 465), (0, 215, 245), 5, lineType=cv2.LINE_AA)
+            # Dashed black marker centerline
+            dash_period = 12
+            dash_on = 7
+            for i in range(0, n, dash_period):
+                for k in range(dash_on):
+                    idx0 = (i + k) % n
+                    idx1 = (i + k + 1) % n
+                    cv2.line(
+                        mat,
+                        tuple(pts[idx0]),
+                        tuple(pts[idx1]),
+                        (20, 20, 24),
+                        6,
+                        lineType=cv2.LINE_AA,
+                    )
+        else:
+            # Textured sage-green infield turf
+            mat[:, :] = (76, 116, 72)
+            for stripe_y in range(0, self.MAT_H_PX, 80):
+                cv2.rectangle(mat, (0, stripe_y), (self.MAT_W_PX, stripe_y + 40), (82, 124, 78), -1)
 
-        # 5. Dashed white centerline
-        dash_period = 12
-        dash_on = 7
-        for i in range(0, n, dash_period):
-            for k in range(dash_on):
-                idx0 = (i + k) % n
-                idx1 = (i + k + 1) % n
-                cv2.line(
-                    mat,
-                    tuple(pts[idx0]),
-                    tuple(pts[idx1]),
-                    (244, 244, 244),
-                    6,
-                    lineType=cv2.LINE_AA,
-                )
+            turf_noise = rng.integers(-6, 7, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
+            mat = np.clip(mat.astype(np.int16) + turf_noise, 0, 255).astype(np.uint8)
+
+            if self.layout == "official_mat":
+                self._draw_mat_details(mat)
+
+            # 2. Alternating red/white curbs along track border
+            curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 22
+            seg_len = 9
+            for i in range(0, n, seg_len):
+                j = (i + seg_len) % n
+                is_red = (i // seg_len) % 2 == 0
+                color = (35, 35, 205) if is_red else (238, 238, 238)
+                cv2.line(mat, tuple(pts[i]), tuple(pts[j]), color, curb_thickness, lineType=cv2.LINE_AA)
+
+            # 3. Dark asphalt track surface
+            cv2.polylines(
+                mat,
+                [pts.reshape(-1, 1, 2)],
+                isClosed=True,
+                color=(42, 42, 46),
+                thickness=self.TRACK_HALF_WIDTH_PX * 2,
+                lineType=cv2.LINE_AA,
+            )
+
+            # 4. Yellow transverse road markings on upper-middle straight (official_mat)
+            if self.layout == "official_mat":
+                for yx in range(490, 670, 26):
+                    cv2.line(mat, (yx, 405), (yx, 465), (0, 215, 245), 5, lineType=cv2.LINE_AA)
+
+            # 5. Dashed white centerline
+            dash_period = 12
+            dash_on = 7
+            for i in range(0, n, dash_period):
+                for k in range(dash_on):
+                    idx0 = (i + k) % n
+                    idx1 = (i + k + 1) % n
+                    cv2.line(
+                        mat,
+                        tuple(pts[idx0]),
+                        tuple(pts[idx1]),
+                        (244, 244, 244),
+                        6,
+                        lineType=cv2.LINE_AA,
+                    )
 
         # 6. Checkered Start/Finish line at pts[0]
         p0 = pts[0]
@@ -462,13 +516,14 @@ class FPVSimulator:
         ])
 
         m = cv2.getPerspectiveTransform(src_mat, dst_fpv)
+        border_col = (194, 182, 232) if self.surface_theme == "poster_board" else (76, 116, 72)
         frame = cv2.warpPerspective(
             self._mat_img,
             m,
             (self.FPV_W, self.FPV_H),
             flags=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(76, 116, 72),
+            borderValue=border_col,
         )
 
         # Warm daylight studio horizon above horizon_y (isolated by ROI)

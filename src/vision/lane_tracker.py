@@ -32,6 +32,7 @@ class LaneResult:
     roi_top_y: int = 0
     used_curb_fallback: bool = False
     process_time_ms: float = 0.0
+    polarity: str = "light_on_dark"
 
 
 class LaneTracker:
@@ -55,6 +56,7 @@ class LaneTracker:
         self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.92))
         self.clahe_clip_limit: float = float(config.get("clahe_clip_limit", 2.5))
         self.clahe_tile_grid_size: int = int(config.get("clahe_tile_grid_size", 8))
+        self.polarity_mode: str = str(config.get("polarity_mode", "auto")).lower()
         self.white_min_threshold: float = float(config.get("white_min_threshold", 165.0))
         self.min_contrast_delta: float = float(config.get("min_contrast_delta", 30.0))
         self.max_lateral_jump_px: float = float(config.get("max_lateral_jump_px", 52.0))
@@ -140,6 +142,36 @@ class LaneTracker:
         m_inv = cv2.getPerspectiveTransform(dst, src)
         self._homography_cache[key] = (m_fwd, m_inv, roi_top_y)
         return m_fwd, m_inv, roi_top_y
+
+    def _canonicalize_bev_polarity(self, bev_gray: np.ndarray) -> tuple[np.ndarray, str]:
+        """Convert dark-on-light tracks (e.g. black lines on pink poster board) to canonical dark-road/bright-line."""
+        valid_mask = bev_gray > 0
+        valid_vals = bev_gray[valid_mask]
+        if valid_vals.size < self.min_lane_pixels:
+            return bev_gray, "light_on_dark"
+
+        p_low = float(np.percentile(valid_vals, 1.5))
+        p_med = float(np.median(valid_vals))
+        p_high = float(np.percentile(valid_vals, 98.5))
+        bright_tail = p_high - p_med
+        dark_tail = p_med - p_low
+
+        if self.polarity_mode == "dark_on_light":
+            is_dark_on_light = True
+        elif self.polarity_mode == "light_on_dark":
+            is_dark_on_light = False
+        else:
+            is_dark_on_light = (
+                p_med >= 125.0
+                and dark_tail >= self.min_contrast_delta
+                and dark_tail > bright_tail * 0.85
+            )
+
+        if is_dark_on_light:
+            canon = np.zeros_like(bev_gray)
+            canon[valid_mask] = np.clip(256 - bev_gray[valid_mask].astype(np.int16), 1, 255).astype(np.uint8)
+            return canon, "dark_on_light"
+        return bev_gray, "light_on_dark"
 
     def _extract_white_mask_gray(self, bev_gray: np.ndarray) -> np.ndarray:
         """Extract bright white lane markings from CLAHE-enhanced BEV grayscale."""
@@ -315,14 +347,16 @@ class LaneTracker:
         roi = frame[roi_top_y:height, :]
         roi_h = roi.shape[0]
         roi_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        roi_clahe = self._clahe.apply(roi_gray)
+        # Keep valid ROI pixels >= 1 so pitch-black lines on light poster board are not masked as 0
+        roi_clahe = np.maximum(self._clahe.apply(roi_gray), 1)
         trap_mask = self._get_trapezoid_mask(width, roi_h)
         roi_masked = cv2.bitwise_and(roi_clahe, trap_mask)
 
         bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
-        white_mask = self._extract_white_mask_gray(bev_gray)
+        bev_canon, polarity = self._canonicalize_bev_polarity(bev_gray)
+        white_mask = self._extract_white_mask_gray(bev_canon)
         raw_poly, confidence, used_curb = self._fit_centerline_bev(
-            white_mask, roi_bgr=roi, m_fwd=m_fwd, bev_gray=bev_gray
+            white_mask, roi_bgr=roi, m_fwd=m_fwd, bev_gray=bev_canon
         )
 
         detected = raw_poly is not None
@@ -354,6 +388,7 @@ class LaneTracker:
                 roi_top_y=roi_top_y,
                 used_curb_fallback=used_curb,
                 process_time_ms=elapsed_ms,
+                polarity=polarity,
             )
 
         poly = self._ema_poly
@@ -397,6 +432,7 @@ class LaneTracker:
             roi_top_y=roi_top_y,
             used_curb_fallback=used_curb,
             process_time_ms=elapsed_ms,
+            polarity=polarity,
         )
 
     @staticmethod

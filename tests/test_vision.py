@@ -184,3 +184,33 @@ def test_trapezoidal_roi_ignores_side_scenery_and_continuity_filters_jumps() -> 
     assert res2.detected is True
     # Continuity filter should keep centerline near 0, not pulled to the right distractor
     assert abs(res2.lateral_error) < 0.18
+
+
+def test_dark_line_on_light_pink_poster_board_auto_polarity() -> None:
+    """LaneTracker must auto-detect dark marker lines on light pink poster board and track center/shifted lines."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.48))
+    pink_bgr = (194, 182, 232)
+    black_bgr = (20, 20, 24)
+
+    # 1. Centered black dashed line on light pink poster board + black outer borders
+    tracker_c = LaneTracker()
+    frame_c = np.full((h, w, 3), pink_bgr, dtype=np.uint8)
+    cv2.line(frame_c, (int(w * 0.22), roi_top + 10), (int(w * 0.12), h - 10), black_bgr, 12)
+    cv2.line(frame_c, (int(w * 0.78), roi_top + 10), (int(w * 0.88), h - 10), black_bgr, 12)
+    for y0 in range(roi_top + 15, h - 20, 48):
+        cv2.line(frame_c, (w // 2, y0), (w // 2, min(h - 5, y0 + 28)), black_bgr, 12)
+
+    res_c = tracker_c.process_frame(frame_c)
+    assert res_c.detected is True
+    assert res_c.polarity == "dark_on_light"
+    assert abs(res_c.lateral_error) < 0.15
+
+    # 2. Right-shifted black line on pink poster board
+    tracker_r = LaneTracker()
+    frame_r = np.full((h, w, 3), pink_bgr, dtype=np.uint8)
+    cv2.line(frame_r, (int(w * 0.64), roi_top + 10), (int(w * 0.64), h - 10), black_bgr, 12)
+    res_r = tracker_r.process_frame(frame_r)
+    assert res_r.detected is True
+    assert res_r.polarity == "dark_on_light"
+    assert res_r.lateral_error > 0.15

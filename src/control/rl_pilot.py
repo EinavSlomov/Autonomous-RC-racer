@@ -45,7 +45,10 @@ class RLPilot:
         cfg_url = str(config.get("ai_server_url", "")).strip()
         self.server_url: str = (env_url or cfg_url).rstrip("/")
         self.model_path = Path(config.get("rl_model_path", model_path))
-        self.max_speed_cap_pct: float = float(config.get("control", {}).get("max_speed_cap_pct", 84.0))
+        ctrl = config.get("control", {})
+        self.max_speed_cap_pct: float = float(ctrl.get("max_speed_cap_pct", 84.0))
+        self.cornering_steer_threshold: float = float(ctrl.get("cornering_steer_threshold", 0.30))
+        self.cornering_min_speed_pct: float = float(ctrl.get("cornering_min_speed_pct", 33.0))
 
         self._client = httpx.Client(
             timeout=0.10,
@@ -99,6 +102,13 @@ class RLPilot:
             np.clip(self._steer_ema_alpha * raw_steer + (1.0 - self._steer_ema_alpha) * self._ema_steer, -1.0, 1.0)
         )
         self._ema_steer = slew_rate_limit(self._ema_steer, ema_steer_target, self._steer_slew_per_sec, dt_safe)
+
+        # Poster-board hairpin grip: taper speed down to ~32-36% when steering > 30% from center
+        steer_deflect = abs(self._ema_steer)
+        if steer_deflect > self.cornering_steer_threshold:
+            t = min(1.0, (steer_deflect - self.cornering_steer_threshold) / max(0.05, 1.0 - self.cornering_steer_threshold))
+            corner_cap = 55.0 - t * (55.0 - self.cornering_min_speed_pct)
+            raw_speed_pct = min(raw_speed_pct, corner_cap)
 
         if self._ema_speed_pct <= 0.0:
             self._ema_speed_pct = raw_speed_pct

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
+import cv2
 from fastapi.testclient import TestClient
 import numpy as np
 import pytest
@@ -82,3 +83,21 @@ def test_ai_inference_server_predict_endpoint() -> None:
         bin_data = r_bin.json()
         assert 0.0 <= bin_data["wheel"] <= 100.0
         assert 38.0 <= bin_data["speed"] <= 92.0
+
+
+def test_preprocess_fpv_obs_dark_on_light_normalization() -> None:
+    """preprocess_fpv_obs must invert dark-on-light poster board frames to dark-road / bright-line."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.48))
+    pink_frame = np.full((h, w, 3), (194, 182, 232), dtype=np.uint8)
+    # Draw dark black dashed centerline in the ROI
+    for y0 in range(roi_top + 15, h - 20, 48):
+        cv2.line(pink_frame, (w // 2, y0), (w // 2, min(h - 5, y0 + 28)), (20, 20, 24), 14)
+
+    obs = preprocess_fpv_obs(pink_frame)
+    assert obs.shape == (84, 84, 1)
+    # Background should now be dark (< 0.4) and center stripe should be bright (> 0.6)
+    bg_median = float(np.median(obs[:, :25, 0]))
+    center_max = float(np.max(obs[:, 36:48, 0]))
+    assert bg_median < 0.45
+    assert center_max > 0.60
