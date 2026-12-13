@@ -111,8 +111,8 @@ class FPVRacerEnv(gym.Env):
             self.sim._last_idx = idx
 
         if self.domain_randomization and not opts.get("clean_obs", False):
-            self._alpha = float(self._rng.uniform(0.85, 1.15))
-            self._beta = float(self._rng.uniform(-16.0, 16.0))
+            self._alpha = float(self._rng.uniform(0.80, 1.25))
+            self._beta = float(self._rng.uniform(-20.0, 28.0))
             self._noise_std = float(self._rng.uniform(0.0, 0.02))
         else:
             self._alpha = 1.0

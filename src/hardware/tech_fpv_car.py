@@ -72,6 +72,8 @@ class TechFPVCarDriver(VehicleInterface):
         rtsp_url: str = "rtsp://172.16.11.1/live/ch00_1",
         heartbeat_hz: float = 20.0,
         throttle_max_delta: int = 32,
+        steering_trim_pct: float = 0.0,
+        speed_scale: float = 1.0,
         config_path: str | Path | None = None,
         auto_start: bool = True,
     ) -> None:
@@ -82,12 +84,17 @@ class TechFPVCarDriver(VehicleInterface):
             control_port = int(cfg.get("control_port", control_port))
             rtsp_url = str(cfg.get("rtsp_url", rtsp_url))
             throttle_max_delta = int(cfg.get("car_throttle_max_delta", throttle_max_delta))
+            cal = cfg.get("hardware_calibration", {}) or {}
+            steering_trim_pct = float(cal.get("steering_trim_pct", steering_trim_pct))
+            speed_scale = float(cal.get("speed_scale", speed_scale))
 
         self.car_ip = car_ip
         self.control_port = int(control_port)
         self.rtsp_url = rtsp_url
         self.heartbeat_interval = 1.0 / max(1.0, float(heartbeat_hz))
         self.throttle_max_delta = int(throttle_max_delta)
+        self.steering_trim_pct: float = float(np.clip(steering_trim_pct, -20.0, 20.0))
+        self.speed_scale: float = float(np.clip(speed_scale, 0.5, 1.5))
 
         self.last_wheel_pct: float = 50.0
         self.last_speed_pct: float = 0.0
@@ -159,13 +166,31 @@ class TechFPVCarDriver(VehicleInterface):
             if not self._stop_event.is_set():
                 self._stop_event.wait(0.5)
 
-    def send_command(self, wheel_pct: float, speed_pct: float) -> None:
-        """Update target Wheel/Speed and immediately transmit a UDP drive packet."""
+    def update_calibration(
+        self,
+        steering_trim_pct: float | None = None,
+        speed_scale: float | None = None,
+    ) -> None:
+        """Update hardware steering trim and speed scale safely at runtime."""
         with self._lock:
-            self.last_wheel_pct = float(np.clip(wheel_pct, 0.0, 100.0))
-            self.last_speed_pct = float(np.clip(speed_pct, 0.0, 100.0))
+            if steering_trim_pct is not None:
+                self.steering_trim_pct = float(np.clip(steering_trim_pct, -20.0, 20.0))
+            if speed_scale is not None:
+                self.speed_scale = float(np.clip(speed_scale, 0.5, 1.5))
+
+    def send_command(self, wheel_pct: float, speed_pct: float) -> None:
+        """Apply hardware trim/scale, update state, and immediately transmit a UDP packet."""
+        with self._lock:
+            raw_w = float(np.clip(wheel_pct, 0.0, 100.0))
+            raw_s = float(np.clip(speed_pct, 0.0, 100.0))
+            self.last_wheel_pct = float(np.clip(raw_w + self.steering_trim_pct, 0.0, 100.0))
+            self.last_speed_pct = float(np.clip(raw_s * self.speed_scale, 0.0, 100.0)) if raw_s > 0.0 else 0.0
             w, s = self.last_wheel_pct, self.last_speed_pct
         self._send_udp_now(w, s)
+
+    def set_command(self, wheel_pct: float, speed_pct: float) -> None:
+        """Alias for send_command()."""
+        self.send_command(wheel_pct, speed_pct)
 
     def emergency_stop(self) -> None:
         """Immediately cut throttle to 0%, center steering to 50%, and repeat UDP stop."""
@@ -213,6 +238,8 @@ class TechFPVCarDriver(VehicleInterface):
             "rtsp_url": self.rtsp_url,
             "rtsp_connected": self.rtsp_connected,
             "udp_connected": self.udp_connected,
+            "steering_trim_pct": self.steering_trim_pct,
+            "speed_scale": self.speed_scale,
             "last_error": self.last_error,
         }
 

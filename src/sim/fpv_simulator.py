@@ -79,7 +79,8 @@ class FPVSimulator:
 
     def __init__(self, layout: str = "official_mat", wheelbase_m: float = 0.11) -> None:
         self.wheelbase_m = wheelbase_m
-        self.max_steer_rad = math.radians(36.0)
+        # Calibrated to physical Tech FPV Car (~0.10 m min turning radius / 20 cm diameter)
+        self.max_steer_rad = math.radians(48.0)
         self.max_speed_mps = 2.6
 
         self._mat_img: np.ndarray = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)

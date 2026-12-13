@@ -63,3 +63,32 @@ def test_tech_fpv_driver_send_and_emergency_stop() -> None:
     stop_pkt, _ = mock_sock.sendto.call_args[0]
     assert stop_pkt[STEERING_BYTE_OFFSET] == STEERING_CENTER
     assert stop_pkt[THROTTLE_BYTE_OFFSET] == THROTTLE_STOP
+
+
+def test_tech_fpv_driver_calibration_trim_and_scale() -> None:
+    """steering_trim_pct and speed_scale must adjust UDP drive packets and update live."""
+    driver = TechFPVCarDriver(
+        car_ip="127.0.0.1",
+        control_port=23458,
+        auto_start=False,
+        steering_trim_pct=-4.0,
+        speed_scale=1.25,
+    )
+    mock_sock = MagicMock()
+    driver._sock = mock_sock  # noqa: SLF001
+
+    driver.send_command(50.0, 40.0)
+    sent_pkt, _ = mock_sock.sendto.call_args[0]
+    expected_pkt = encode_drive_packet(46.0, 50.0)
+    assert sent_pkt[STEERING_BYTE_OFFSET] == expected_pkt[STEERING_BYTE_OFFSET]
+    assert sent_pkt[THROTTLE_BYTE_OFFSET] == expected_pkt[THROTTLE_BYTE_OFFSET]
+
+    driver.update_calibration(steering_trim_pct=6.0, speed_scale=0.5)
+    assert driver.steering_trim_pct == 6.0
+    assert driver.speed_scale == 0.5
+
+    driver.set_command(50.0, 80.0)
+    sent_pkt2, _ = mock_sock.sendto.call_args[0]
+    expected_pkt2 = encode_drive_packet(56.0, 40.0)
+    assert sent_pkt2[STEERING_BYTE_OFFSET] == expected_pkt2[STEERING_BYTE_OFFSET]
+    assert sent_pkt2[THROTTLE_BYTE_OFFSET] == expected_pkt2[THROTTLE_BYTE_OFFSET]

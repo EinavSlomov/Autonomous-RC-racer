@@ -2,9 +2,9 @@
   "algorithm": "PPO (CnnPolicy)",
   "observation_space": "84x84x1 grayscale CLAHE ROI [0..1]",
   "action_space": "Continuous [steer_norm (-1..1), speed_norm (0..1)]",
-  "total_timesteps": 85000,
+  "total_timesteps": 110000,
   "n_envs": 4,
-  "training_time_sec": 577.8,
+  "training_time_sec": 165.83,
   "model_path": "models/rl_racer_ppo.zip",
   "untrained_baseline": {
     "mean_episode_reward": 33.99,
@@ -36,29 +36,29 @@
     }
   },
   "trained_policy": {
-    "mean_episode_reward": 1130.29,
-    "mean_speed_pct": 28.4,
-    "total_laps_completed": 8,
-    "lap_completion_rate": 1.0,
+    "mean_episode_reward": 797.15,
+    "mean_speed_pct": 28.5,
+    "total_laps_completed": 5,
+    "lap_completion_rate": 0.33,
     "per_layout": {
       "official_mat": {
-        "episode_reward": 944.31,
-        "laps_completed": 2,
-        "mean_speed_pct": 29.2,
-        "off_track_terminated": false,
-        "steps_survived": 1800
+        "episode_reward": 684.59,
+        "laps_completed": 1,
+        "mean_speed_pct": 29.6,
+        "off_track_terminated": true,
+        "steps_survived": 1357
       },
       "hairpins": {
-        "episode_reward": 1263.4,
-        "laps_completed": 3,
-        "mean_speed_pct": 26.4,
-        "off_track_terminated": false,
-        "steps_survived": 1800
+        "episode_reward": 623.08,
+        "laps_completed": 1,
+        "mean_speed_pct": 27.6,
+        "off_track_terminated": true,
+        "steps_survived": 907
       },
       "chicane": {
-        "episode_reward": 1183.16,
+        "episode_reward": 1083.78,
         "laps_completed": 3,
-        "mean_speed_pct": 29.5,
+        "mean_speed_pct": 28.4,
         "off_track_terminated": false,
         "steps_survived": 1800
       }

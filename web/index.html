@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=14" />
+  <link rel="stylesheet" href="/static/styles.css?v=15" />
 </head>
 <body>
   <div class="studio-shell">
@@ -174,6 +174,24 @@
         <span class="badge badge-idle">Calibration &amp; Race Export</span>
       </summary>
       <div class="control-panel">
+        <div id="hw-calibration-sliders" class="sliders">
+          <div class="slider-group">
+            <div class="slider-label">
+              <label for="slider-trim">&#x1F3AF; Steering Trim (-20%..+20%) <small style="opacity:0.7;">(Center Straight: - left / + right)</small></label>
+              <span><span id="label-trim">-4.0%</span> <span id="badge-cal-saved" class="badge badge-sage hidden" style="font-size:10px;padding:1px 6px;">Save Calibration &#x2713;</span></span>
+            </div>
+            <input id="slider-trim" type="range" min="-20" max="20" step="0.5" value="-4.0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label">
+              <label for="slider-speed-scale">&#x26A1; Speed Gain (0.5x..1.5x)</label>
+              <span id="label-speed-scale">1.00x</span>
+            </div>
+            <input id="slider-speed-scale" type="range" min="0.5" max="1.5" step="0.05" value="1.0" />
+          </div>
+        </div>
+
         <div id="ai-sliders" class="sliders">
           <div class="slider-group">
             <div class="slider-label">
@@ -217,6 +235,6 @@
     </details>
   </div>
 
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

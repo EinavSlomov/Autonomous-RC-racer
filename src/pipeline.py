@@ -10,6 +10,7 @@ import time
 from typing import Any
 import cv2
 import numpy as np
+import yaml
 
 from src.control.hybrid_ctrl import (
     ControlCommand,
@@ -184,6 +185,8 @@ class RacingPipeline:
         self.tuner = OnlineTuner(config_path=self.control_config)
         self.recorder = RaceRecorder(output_dir=self.output_dir, fps=30.0)
 
+        self._steering_trim_pct, self._speed_scale = self._load_hw_calibration()
+
         self._lock = threading.RLock()
         self._mode: str = "simulator"
         self._drive_mode: str = "autonomous"
@@ -330,6 +333,10 @@ class RacingPipeline:
                 self._driver = MockCarDriver()
             else:
                 car_driver = TechFPVCarDriver(config_path=self.control_config, auto_start=True)
+                car_driver.update_calibration(
+                    steering_trim_pct=self._steering_trim_pct,
+                    speed_scale=self._speed_scale,
+                )
                 self._driver = car_driver
                 self._source = TechFPVFrameSource(car_driver)
 
@@ -351,6 +358,36 @@ class RacingPipeline:
             self._telemetry.frame_count = 0
             self._render_idle_preview()
 
+    def _load_hw_calibration(self) -> tuple[float, float]:
+        """Load persisted hardware calibration values from control.yaml."""
+        trim, scale = -4.0, 1.0
+        if self.control_config.exists():
+            try:
+                cfg = yaml.safe_load(self.control_config.read_text(encoding="utf-8")) or {}
+                hw = cfg.get("hardware_calibration", {}) or {}
+                trim = float(np.clip(float(hw.get("steering_trim_pct", trim)), -20.0, 20.0))
+                scale = float(np.clip(float(hw.get("speed_scale", scale)), 0.5, 1.5))
+            except Exception:
+                pass
+        return trim, scale
+
+    def _save_hw_calibration(self) -> None:
+        """Persist hardware calibration values back into control.yaml."""
+        try:
+            cfg: dict[str, Any] = {}
+            if self.control_config.exists():
+                cfg = yaml.safe_load(self.control_config.read_text(encoding="utf-8")) or {}
+            cfg["hardware_calibration"] = {
+                "steering_trim_pct": round(float(self._steering_trim_pct), 2),
+                "speed_scale": round(float(self._speed_scale), 3),
+            }
+            self.control_config.write_text(
+                yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
     def update_params(
         self,
         max_speed_cap_pct: float | None = None,
@@ -359,8 +396,10 @@ class RacingPipeline:
         layout: str | None = None,
         video_name: str | None = None,
         pilot_mode: str | None = None,
+        steering_trim_pct: float | None = None,
+        speed_scale: float | None = None,
     ) -> None:
-        """Update live tuning sliders, pilot selection, or track/video selection."""
+        """Update live tuning sliders, hardware calibration, pilot selection, or track/video."""
         with self._lock:
             self.controller.update_params(
                 max_speed_cap_pct=max_speed_cap_pct,
@@ -371,6 +410,20 @@ class RacingPipeline:
                 self.rl_pilot.max_speed_cap_pct = self.controller.max_speed_cap_pct
             if pilot_mode in ("rl", "classic"):
                 self._pilot_mode = pilot_mode
+            hw_changed = False
+            if steering_trim_pct is not None:
+                self._steering_trim_pct = float(np.clip(float(steering_trim_pct), -20.0, 20.0))
+                hw_changed = True
+            if speed_scale is not None:
+                self._speed_scale = float(np.clip(float(speed_scale), 0.5, 1.5))
+                hw_changed = True
+            if hw_changed:
+                if isinstance(self._driver, TechFPVCarDriver):
+                    self._driver.update_calibration(
+                        steering_trim_pct=self._steering_trim_pct,
+                        speed_scale=self._speed_scale,
+                    )
+                self._save_hw_calibration()
             if layout and layout != self.simulator.layout:
                 self.simulator.set_layout(layout)
                 self.tracker.reset()
@@ -665,6 +718,8 @@ class RacingPipeline:
             data["max_speed_cap_pct"] = self.controller.max_speed_cap_pct
             data["steering_gain"] = self.controller.steering_gain
             data["steering_expo"] = self.controller.steering_expo
+            data["steering_trim_pct"] = round(self._steering_trim_pct, 2)
+            data["speed_scale"] = round(self._speed_scale, 3)
             data["pilot_mode"] = self._pilot_mode
             data["pilot_label"] = (
                 f"RL-PPO ({self.rl_pilot.last_stats.backend})"

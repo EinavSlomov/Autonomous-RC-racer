@@ -37,9 +37,14 @@ const el = {
   sliderSpeed: document.getElementById("slider-speed"),
   sliderSteer: document.getElementById("slider-steer"),
   sliderExpo: document.getElementById("slider-expo"),
+  sliderTrim: document.getElementById("slider-trim"),
+  sliderSpeedScale: document.getElementById("slider-speed-scale"),
   labelSpeed: document.getElementById("label-speed"),
   labelSteer: document.getElementById("label-steer"),
   labelExpo: document.getElementById("label-expo"),
+  labelTrim: document.getElementById("label-trim"),
+  labelSpeedScale: document.getElementById("label-speed-scale"),
+  badgeCalSaved: document.getElementById("badge-cal-saved"),
   valWheel: document.getElementById("val-wheel"),
   valSpeed: document.getElementById("val-speed"),
   valConf: document.getElementById("val-conf"),
@@ -182,6 +187,17 @@ function applyStatus(data) {
   el.valFps.textContent = Number(data.fps ?? 0).toFixed(1);
   el.steerNeedle.style.left = `${Math.max(0, Math.min(100, wheel))}%`;
 
+  if (data.steering_trim_pct !== undefined && el.sliderTrim && document.activeElement !== el.sliderTrim) {
+    const tVal = Number(data.steering_trim_pct);
+    el.sliderTrim.value = String(tVal);
+    el.labelTrim.textContent = `${tVal > 0 ? "+" : ""}${tVal.toFixed(1)}%`;
+  }
+  if (data.speed_scale !== undefined && el.sliderSpeedScale && document.activeElement !== el.sliderSpeedScale) {
+    const sVal = Number(data.speed_scale);
+    el.sliderSpeedScale.value = String(sVal);
+    el.labelSpeedScale.textContent = `${sVal.toFixed(2)}x`;
+  }
+
   if (data.tuner) {
     const sp = Number(data.tuner.current_speed_multiplier ?? 1).toFixed(2);
     const la = Number(data.tuner.current_lookahead_offset_m ?? 0).toFixed(2);
@@ -270,6 +286,38 @@ el.sliderExpo.addEventListener("input", () => {
   el.labelExpo.textContent = `${Number(el.sliderExpo.value).toFixed(2)}`;
   sendSliders();
 });
+
+let calTimer = null;
+let calBadgeTimer = null;
+function sendCalibration() {
+  clearTimeout(calTimer);
+  calTimer = setTimeout(async () => {
+    await postJson("/api/params", {
+      steering_trim_pct: Number(el.sliderTrim.value),
+      speed_scale: Number(el.sliderSpeedScale.value),
+    });
+    if (el.badgeCalSaved) {
+      el.badgeCalSaved.classList.remove("hidden");
+      clearTimeout(calBadgeTimer);
+      calBadgeTimer = setTimeout(() => {
+        el.badgeCalSaved.classList.add("hidden");
+      }, 1500);
+    }
+  }, 60);
+}
+if (el.sliderTrim) {
+  el.sliderTrim.addEventListener("input", () => {
+    const v = Number(el.sliderTrim.value);
+    el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+    sendCalibration();
+  });
+}
+if (el.sliderSpeedScale) {
+  el.sliderSpeedScale.addEventListener("input", () => {
+    el.labelSpeedScale.textContent = `${Number(el.sliderSpeedScale.value).toFixed(2)}x`;
+    sendCalibration();
+  });
+}
 
 // Manual Drive: Touch Steering Wheel + Tap Buttons + Spring-Back + WASD/123
 let holdSteerDir = 0;
