@@ -10,6 +10,7 @@ from gymnasium import spaces
 import numpy as np
 
 from src.sim.fpv_simulator import FPVSimulator
+from src.vision.lane_tracker import canonicalize_gray_polarity
 
 _CLAHE = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
 
@@ -29,13 +30,8 @@ def preprocess_fpv_obs(
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     enhanced = _CLAHE.apply(gray)
 
-    # Auto polarity normalization: check raw grayscale before CLAHE tile stretching so thin
-    # black marker lines on a light pink/cream poster board are reliably detected and inverted.
-    p_low = float(np.percentile(gray, 0.5))
-    p_med = float(np.median(gray))
-    p_high = float(np.percentile(gray, 99.5))
-    if p_med >= 125.0 and (p_med - p_low) >= 30.0 and (p_med - p_low) > (p_high - p_med) * 0.85:
-        enhanced = 255 - enhanced
+    # Share exact canonical dark-on-light normalization logic from LaneTracker
+    enhanced, _ = canonicalize_gray_polarity(raw_gray=gray, enhanced_gray=enhanced)
 
     resized = cv2.resize(enhanced, (84, 84), interpolation=cv2.INTER_AREA)
     obs = resized.astype(np.float32) / 255.0
@@ -120,7 +116,7 @@ class FPVRacerEnv(gym.Env):
             self.sim._last_idx = idx
 
         if self.domain_randomization and not opts.get("clean_obs", False):
-            theme = opts.get("surface_theme") or ("poster_board" if self._rng.random() < 0.45 else "asphalt")
+            theme = opts.get("surface_theme") or ("poster_board" if self._rng.random() < 0.5 else "asphalt")
             self.sim.set_surface_theme(str(theme))
             self._alpha = float(self._rng.uniform(0.80, 1.25))
             self._beta = float(self._rng.uniform(-20.0, 28.0))

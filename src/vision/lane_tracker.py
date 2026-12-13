@@ -19,6 +19,45 @@ import numpy as np
 import yaml
 
 
+def canonicalize_gray_polarity(
+    raw_gray: np.ndarray,
+    enhanced_gray: np.ndarray,
+    valid_mask: np.ndarray | None = None,
+    min_contrast_delta: float = 30.0,
+    polarity_mode: str = "auto",
+) -> tuple[np.ndarray, str]:
+    """Normalize dark-on-light tracks (e.g. black lines on pink poster board) to dark-road / bright-line."""
+    vals = raw_gray[valid_mask] if valid_mask is not None else raw_gray.ravel()
+    if vals.size < 45:
+        return enhanced_gray, "light_on_dark"
+
+    p_low = float(np.percentile(vals, 0.5))
+    p_med = float(np.median(vals))
+    p_high = float(np.percentile(vals, 99.5))
+    bright_tail = p_high - p_med
+    dark_tail = p_med - p_low
+
+    mode = polarity_mode.lower()
+    if mode == "dark_on_light":
+        is_dark_on_light = True
+    elif mode == "light_on_dark":
+        is_dark_on_light = False
+    else:
+        is_dark_on_light = (
+            p_med >= 125.0
+            and dark_tail >= min_contrast_delta
+            and dark_tail > bright_tail * 0.85
+        )
+
+    if is_dark_on_light:
+        if valid_mask is not None:
+            canon = np.zeros_like(enhanced_gray)
+            canon[valid_mask] = np.clip(256 - enhanced_gray[valid_mask].astype(np.int16), 1, 255).astype(np.uint8)
+            return canon, "dark_on_light"
+        return (255 - enhanced_gray).astype(np.uint8), "dark_on_light"
+    return enhanced_gray, "light_on_dark"
+
+
 @dataclass
 class LaneResult:
     """Output of a single-frame lane perception pass."""
@@ -146,32 +185,13 @@ class LaneTracker:
     def _canonicalize_bev_polarity(self, bev_gray: np.ndarray) -> tuple[np.ndarray, str]:
         """Convert dark-on-light tracks (e.g. black lines on pink poster board) to canonical dark-road/bright-line."""
         valid_mask = bev_gray > 0
-        valid_vals = bev_gray[valid_mask]
-        if valid_vals.size < self.min_lane_pixels:
-            return bev_gray, "light_on_dark"
-
-        p_low = float(np.percentile(valid_vals, 1.5))
-        p_med = float(np.median(valid_vals))
-        p_high = float(np.percentile(valid_vals, 98.5))
-        bright_tail = p_high - p_med
-        dark_tail = p_med - p_low
-
-        if self.polarity_mode == "dark_on_light":
-            is_dark_on_light = True
-        elif self.polarity_mode == "light_on_dark":
-            is_dark_on_light = False
-        else:
-            is_dark_on_light = (
-                p_med >= 125.0
-                and dark_tail >= self.min_contrast_delta
-                and dark_tail > bright_tail * 0.85
-            )
-
-        if is_dark_on_light:
-            canon = np.zeros_like(bev_gray)
-            canon[valid_mask] = np.clip(256 - bev_gray[valid_mask].astype(np.int16), 1, 255).astype(np.uint8)
-            return canon, "dark_on_light"
-        return bev_gray, "light_on_dark"
+        return canonicalize_gray_polarity(
+            raw_gray=bev_gray,
+            enhanced_gray=bev_gray,
+            valid_mask=valid_mask,
+            min_contrast_delta=self.min_contrast_delta,
+            polarity_mode=self.polarity_mode,
+        )
 
     def _extract_white_mask_gray(self, bev_gray: np.ndarray) -> np.ndarray:
         """Extract bright white lane markings from CLAHE-enhanced BEV grayscale."""
