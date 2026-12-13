@@ -31,11 +31,13 @@ def canonicalize_gray_polarity(
     if vals.size < 45:
         return enhanced_gray, "light_on_dark"
 
-    p_low = float(np.percentile(vals, 0.5))
-    p_med = float(np.median(vals))
-    p_high = float(np.percentile(vals, 99.5))
-    bright_tail = p_high - p_med
-    dark_tail = p_med - p_low
+    p_low_1 = float(np.percentile(vals, 1.0))
+    p_low_5 = float(np.percentile(vals, 5.0))
+    p_road = float(np.percentile(vals, 75.0))
+    p_high_95 = float(np.percentile(vals, 95.0))
+    p_high_99 = float(np.percentile(vals, 99.0))
+    dark_tail = p_road - p_low_5
+    bright_tail = p_high_95 - p_road
 
     mode = polarity_mode.lower()
     if mode == "dark_on_light":
@@ -43,10 +45,13 @@ def canonicalize_gray_polarity(
     elif mode == "light_on_dark":
         is_dark_on_light = False
     else:
+        # Either strong dark tail relative to road surface (p75) OR bright uniform poster board with thin dark lines
         is_dark_on_light = (
-            p_med >= 125.0
-            and dark_tail >= min_contrast_delta
-            and dark_tail > bright_tail * 0.85
+            p_road >= 112.0
+            and (
+                (dark_tail >= min_contrast_delta and dark_tail > bright_tail * 1.05)
+                or (p_road >= 165.0 and (p_road - p_low_1) >= min_contrast_delta and (p_high_99 - p_road) < 15.0)
+            )
         )
 
     if is_dark_on_light:
@@ -123,6 +128,7 @@ class LaneTracker:
         self._detected_frames: int = 0
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         self._vert_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 27))
+        self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3))
         self._clahe = cv2.createCLAHE(
             clipLimit=self.clahe_clip_limit,
             tileGridSize=(self.clahe_tile_grid_size, self.clahe_tile_grid_size),
@@ -193,23 +199,36 @@ class LaneTracker:
             polarity_mode=self.polarity_mode,
         )
 
-    def _extract_white_mask_gray(self, bev_gray: np.ndarray) -> np.ndarray:
-        """Extract bright white lane markings from CLAHE-enhanced BEV grayscale."""
-        valid_vals = bev_gray[bev_gray > 0]
+    def _extract_white_mask_gray(self, bev_gray: np.ndarray, is_dark_on_light: bool = False) -> np.ndarray:
+        """Extract lane markings from canonicalized BEV grayscale (white-on-dark or tophat black-on-light)."""
+        valid_mask = bev_gray > 0
+        valid_vals = bev_gray[valid_mask]
         if valid_vals.size < self.min_lane_pixels:
             return np.zeros_like(bev_gray)
 
         # Reject uniform/featureless frames (e.g. blank asphalt) before Otsu splits noise
         p_med = float(np.median(valid_vals))
         p_high = float(np.percentile(valid_vals, 98.5))
-        if (p_high - p_med) < self.min_contrast_delta:
+        if (p_high - p_med) < self.min_contrast_delta and not is_dark_on_light:
             return np.zeros_like(bev_gray)
 
-        otsu_t, _ = cv2.threshold(valid_vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        thresh = max(self.white_min_threshold, min(238.0, 0.65 * float(otsu_t) + 0.35 * p_high))
-        _, white_mask = cv2.threshold(bev_gray, thresh, 255, cv2.THRESH_BINARY)
+        if is_dark_on_light:
+            # Top-hat isolates thin marker lines on poster board while rejecting large dark room shadows/cabinets
+            tophat = cv2.morphologyEx(bev_gray, cv2.MORPH_TOPHAT, self._tophat_kernel)
+            tophat[~valid_mask] = 0
+            th_vals = tophat[valid_mask]
+            if th_vals.size < self.min_lane_pixels or float(np.percentile(th_vals, 99.0)) < 22.0:
+                return np.zeros_like(bev_gray)
+            otsu_t, _ = cv2.threshold(th_vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            thresh = max(24.0, min(140.0, float(otsu_t) * 0.90))
+            _, white_mask = cv2.threshold(tophat, thresh, 255, cv2.THRESH_BINARY)
+        else:
+            otsu_t, _ = cv2.threshold(valid_vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            thresh = max(self.white_min_threshold, min(238.0, 0.65 * float(otsu_t) + 0.35 * p_high))
+            _, white_mask = cv2.threshold(bev_gray, thresh, 255, cv2.THRESH_BINARY)
+
         white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_OPEN, self._morph_kernel)
-        # Vertical dash bridging in BEV to connect consecutive white center dashes into one spine
+        # Vertical dash bridging in BEV to connect consecutive center dashes into one spine
         white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_CLOSE, self._vert_close_kernel)
         return white_mask
 
@@ -249,19 +268,26 @@ class LaneTracker:
             if has_prev and dist > self.max_lateral_jump_px:
                 continue
 
-            # Prefer components flanked by dark asphalt on BOTH sides (rejects side curbs)
+            center_dist = abs(cx - self.BEV_W * 0.5)
+            score = 0.72 * dist + 0.28 * center_dist
+            if center_dist > self.BEV_W * 0.30:
+                score += 35.0
+
+            # Prefer components flanked by road surface on BOTH sides (rejects outer borders & side cabinets)
             is_asphalt_flanked = True
             if bev_gray is not None:
                 iy = int(np.clip(round(cy), 0, self.BEV_H - 1))
+                ix = int(np.clip(round(cx), 0, self.BEV_W - 1))
                 lx = int(max(0, round(cx) - 14))
                 rx = int(min(self.BEV_W - 1, round(cx) + 14))
-                if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > 95:
+                flank_cap = max(95, int(bev_gray[iy, ix]) - 22)
+                if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
                     is_asphalt_flanked = False
 
             if is_asphalt_flanked:
-                asphalt_candidates.append((lbl, dist))
+                asphalt_candidates.append((lbl, score))
             else:
-                fallback_candidates.append((lbl, dist))
+                fallback_candidates.append((lbl, score))
 
         pool = asphalt_candidates if asphalt_candidates else fallback_candidates
         if not pool:
@@ -374,7 +400,7 @@ class LaneTracker:
 
         bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
         bev_canon, polarity = self._canonicalize_bev_polarity(bev_gray)
-        white_mask = self._extract_white_mask_gray(bev_canon)
+        white_mask = self._extract_white_mask_gray(bev_canon, is_dark_on_light=(polarity == "dark_on_light"))
         raw_poly, confidence, used_curb = self._fit_centerline_bev(
             white_mask, roi_bgr=roi, m_fwd=m_fwd, bev_gray=bev_canon
         )
