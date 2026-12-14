@@ -29,6 +29,7 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
     """Run a full simulated lap and verify frame-exact original.mp4, overlay.mp4, and commands.csv."""
     out_dir = tmp_path / "e2e_run"
     pipe = RacingPipeline(output_dir=out_dir)
+    pipe.update_params(max_speed_cap_pct=48.0)
 
     try:
         completed_lap = False

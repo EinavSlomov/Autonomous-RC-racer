@@ -350,13 +350,14 @@ class HybridController:
                 est_steer_rad = self._recovery_steer_locked * math.radians(36.0)
                 self._recovery_cum_heading_rad += (est_speed_mps / max(1e-3, self.wheelbase_m)) * math.tan(est_steer_rad) * dt_safe
 
-                # Circle-loop breaker (anti-spinout guard after > 2.5s or > 100 deg)
+                # Circle-loop breaker / off-track safety stop after > 1.5s lost line
                 if (
                     self._recovery_elapsed_s >= self.loop_stall_timeout_s
                     or abs(self._recovery_cum_heading_rad) >= self.recovery_max_heading_rad
                 ):
                     self.loop_stall_detected = True
                     hold_steer = self._recovery_steer_locked * 0.25
+                    crawl = 0.0
                 else:
                     hold_steer = self._recovery_steer_locked
 

@@ -6,7 +6,7 @@ control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
 car_throttle_max_delta: 75
 hardware_calibration:
-  steering_trim_pct: -9.58
+  steering_trim_pct: -15.0
   speed_scale: 1.0
   auto_trim_enabled: true
 vision:
@@ -18,7 +18,7 @@ vision:
   clahe_tile_grid_size: 8
   white_min_threshold: 165
   min_contrast_delta: 30.0
-  max_lateral_jump_px: 52.0
+  max_lateral_jump_px: 110.0
   white_hsv_low:
   - 0
   - 0
@@ -59,22 +59,22 @@ pure_pursuit:
   lookahead_max_m: 0.55
   lookahead_speed_gain: 0.18
 pid:
-  kp: 1.35
-  ki: 0.02
-  kd: 0.22
+  kp: 1.15
+  ki: 0.0
+  kd: 0.18
   integral_limit: 0.35
 control:
-  steering_ema_alpha: 0.78
+  steering_ema_alpha: 0.65
   speed_ema_alpha: 0.35
   max_speed_cap_pct: 32.0
-  cruise_speed_pct: 29.0
+  cruise_speed_pct: 28.0
   min_speed_pct: 24.0
   cornering_steer_threshold: 0.25
   cornering_min_speed_pct: 24.0
-  steering_gain: 2.10
+  steering_gain: 1.45
   steering_expo: 0.0
   steering_deadzone: 0.02
-  steering_slew_rate_per_sec: 16.0
+  steering_slew_rate_per_sec: 10.0
   curvature_speed_gain: 1.25
   apex_bias_ratio: 0.08
   apex_curvature_threshold: 0.18
@@ -83,7 +83,7 @@ control:
   exit_accel_boost: 0.2
   exit_steer_deflection_max: 0.35
   straight_deadband_curvature: 0.05
-  straight_deadband_steer: 0.04
+  straight_deadband_steer: 0.035
   lost_line_frames_threshold: 5
   lost_line_crawl_speed_pct: 22.0
   recovery_max_heading_deg: 100.0

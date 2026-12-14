@@ -103,7 +103,7 @@ class LaneTracker:
         self.polarity_mode: str = str(config.get("polarity_mode", "auto")).lower()
         self.white_min_threshold: float = float(config.get("white_min_threshold", 165.0))
         self.min_contrast_delta: float = float(config.get("min_contrast_delta", 30.0))
-        self.max_lateral_jump_px: float = float(config.get("max_lateral_jump_px", 52.0))
+        self.max_lateral_jump_px: float = float(config.get("max_lateral_jump_px", 110.0))
 
         self.white_hsv_low = np.array(config.get("white_hsv_low", [0, 0, 175]), dtype=np.uint8)
         self.white_hsv_high = np.array(config.get("white_hsv_high", [180, 65, 255]), dtype=np.uint8)
@@ -129,6 +129,7 @@ class LaneTracker:
         self._active_bot_ratio: float = self.trapezoid_bottom_width_ratio
         self._last_raw_mask: np.ndarray | None = None
         self._jump_reject_streak: int = 0
+        self._missed_frames: int = 0
         self._total_frames: int = 0
         self._detected_frames: int = 0
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
@@ -145,6 +146,7 @@ class LaneTracker:
         """Reset temporal EMA smoothing state and cumulative lane lock stats."""
         self._ema_poly = None
         self._jump_reject_streak = 0
+        self._missed_frames = 0
         self._total_frames = 0
         self._detected_frames = 0
         self._last_curvature = 0.0
@@ -495,6 +497,7 @@ class LaneTracker:
         if detected:
             self._detected_frames += 1
         if detected and raw_poly is not None:
+            self._missed_frames = 0
             # Clamp polynomial coefficients to prevent wild extrapolation
             a, b, c = float(raw_poly[0]), float(raw_poly[1]), float(raw_poly[2])
             a = float(np.clip(a, -0.008, 0.008))
@@ -507,7 +510,12 @@ class LaneTracker:
                 self._ema_poly = (
                     self.ema_alpha * clamped + (1.0 - self.ema_alpha) * self._ema_poly
                 )
-        elif self._ema_poly is None:
+        else:
+            self._missed_frames += 1
+            if self._missed_frames >= 3:
+                self._ema_poly = None
+
+        if self._ema_poly is None:
             elapsed_ms = (cv2.getTickCount() - t0) / cv2.getTickFrequency() * 1000.0
             return LaneResult(
                 detected=False,
