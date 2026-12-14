@@ -187,13 +187,18 @@ function applyStatus(data) {
 
   if (data.steering_trim_pct !== undefined && el.sliderTrim && document.activeElement !== el.sliderTrim) {
     const tVal = Number(data.steering_trim_pct);
-    el.sliderTrim.value = String(tVal);
-    el.labelTrim.textContent = `${tVal > 0 ? "+" : ""}${tVal.toFixed(1)}%`;
+    el.sliderTrim.value = String(Math.round(tVal));
+    el.labelTrim.textContent = `${tVal > 0 ? "+" : ""}${Math.round(tVal)}%`;
   }
-  if (data.speed_scale !== undefined && el.sliderSpeedScale && document.activeElement !== el.sliderSpeedScale) {
-    const sVal = Number(data.speed_scale);
-    el.sliderSpeedScale.value = String(sVal);
-    el.labelSpeedScale.textContent = `${sVal.toFixed(2)}x`;
+  if (data.max_speed_cap_pct !== undefined && el.sliderSpeed && document.activeElement !== el.sliderSpeed) {
+    const spVal = Math.max(20, Math.min(45, Math.round(Number(data.max_speed_cap_pct))));
+    el.sliderSpeed.value = String(spVal);
+    el.labelSpeed.textContent = `${spVal}%`;
+  }
+  if (data.steering_gain !== undefined && el.sliderSteer && document.activeElement !== el.sliderSteer) {
+    const stVal = Number(data.steering_gain);
+    el.sliderSteer.value = String(stVal);
+    el.labelSteer.textContent = `${stVal.toFixed(2)}x`;
   }
 
   if (data.tuner) {
@@ -259,74 +264,55 @@ el.pilotBtns.forEach((btn) => {
   });
 });
 
-// Sliders (Max Speed Cap, Steering Gain, Steering Expo)
+// Sliders (AI Cruise Speed, Turn Sharpness, Straight Alignment Trim)
 let paramTimer = null;
-function sendSliders() {
-  clearTimeout(paramTimer);
-  paramTimer = setTimeout(() => {
-    postJson("/api/params", {
-      max_speed_cap_pct: Number(el.sliderSpeed.value),
-      steering_gain: Number(el.sliderSteer.value),
-      steering_expo: Number(el.sliderExpo.value),
-    });
-  }, 50);
+let calBadgeTimer = null;
+function flashSavedBadge() {
+  if (el.badgeCalSaved) {
+    el.badgeCalSaved.classList.remove("hidden");
+    clearTimeout(calBadgeTimer);
+    calBadgeTimer = setTimeout(() => {
+      el.badgeCalSaved.classList.add("hidden");
+    }, 1500);
+  }
 }
 
-el.sliderSpeed.addEventListener("input", () => {
-  el.labelSpeed.textContent = `${el.sliderSpeed.value}%`;
-  sendSliders();
-});
-el.sliderSteer.addEventListener("input", () => {
-  el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`;
-  sendSliders();
-});
-el.sliderExpo.addEventListener("input", () => {
-  el.labelExpo.textContent = `${Number(el.sliderExpo.value).toFixed(2)}`;
-  sendSliders();
-});
-
-let calTimer = null;
-let calBadgeTimer = null;
-function sendCalibration() {
-  clearTimeout(calTimer);
-  calTimer = setTimeout(async () => {
+function sendSliders() {
+  clearTimeout(paramTimer);
+  paramTimer = setTimeout(async () => {
     await postJson("/api/params", {
+      max_speed_cap_pct: Number(el.sliderSpeed.value),
+      steering_gain: Number(el.sliderSteer.value),
       steering_trim_pct: Number(el.sliderTrim.value),
-      speed_scale: Number(el.sliderSpeedScale.value),
     });
-    if (el.badgeCalSaved) {
-      el.badgeCalSaved.classList.remove("hidden");
-      clearTimeout(calBadgeTimer);
-      calBadgeTimer = setTimeout(() => {
-        el.badgeCalSaved.classList.add("hidden");
-      }, 1500);
-    }
+    flashSavedBadge();
   }, 60);
+}
+
+if (el.sliderSpeed) {
+  el.sliderSpeed.addEventListener("input", () => {
+    el.labelSpeed.textContent = `${el.sliderSpeed.value}%`;
+    sendSliders();
+  });
+}
+if (el.sliderSteer) {
+  el.sliderSteer.addEventListener("input", () => {
+    el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`;
+    sendSliders();
+  });
 }
 if (el.sliderTrim) {
   el.sliderTrim.addEventListener("input", () => {
     const v = Number(el.sliderTrim.value);
-    el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
-    sendCalibration();
-  });
-}
-if (el.sliderSpeedScale) {
-  el.sliderSpeedScale.addEventListener("input", () => {
-    el.labelSpeedScale.textContent = `${Number(el.sliderSpeedScale.value).toFixed(2)}x`;
-    sendCalibration();
+    el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)}%`;
+    sendSliders();
   });
 }
 const btnAutoTrim = document.getElementById("btn-auto-trim");
 if (btnAutoTrim) {
   btnAutoTrim.addEventListener("click", async () => {
     const res = await postJson("/api/auto_trim");
-    if (res && el.badgeCalSaved) {
-      el.badgeCalSaved.classList.remove("hidden");
-      clearTimeout(calBadgeTimer);
-      calBadgeTimer = setTimeout(() => {
-        el.badgeCalSaved.classList.add("hidden");
-      }, 1500);
-    }
+    if (res) flashSavedBadge();
   });
 }
 

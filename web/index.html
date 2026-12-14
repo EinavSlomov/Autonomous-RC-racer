@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
 </head>
 <body>
   <div class="studio-shell">
@@ -171,70 +171,44 @@
     <details id="tuning-drawer" class="card tuning-drawer">
       <summary class="tuning-summary">
         <span>Tuning &amp; Logs</span>
-        <span class="badge badge-idle">Calibration &amp; Race Export</span>
+        <span class="badge badge-idle">Car Alignment &amp; Race Export</span>
       </summary>
       <div class="control-panel">
         <div id="hw-calibration-sliders" class="sliders">
           <div class="slider-group">
             <div class="slider-label">
-              <label for="slider-trim">&#x1F3AF; Steering Trim (-20%..+20%) <small style="opacity:0.7;">(Center Straight: - left / + right)</small></label>
-              <span><span id="label-trim">-5.0%</span> <button id="btn-auto-trim" class="btn-secondary" type="button" style="padding:2px 8px;font-size:11px;margin-left:4px;">Auto-Trim</button> <span id="badge-cal-saved" class="badge badge-sage hidden" style="font-size:10px;padding:1px 6px;">Save Calibration &#x2713;</span></span>
+              <label for="slider-trim">&#x1F3AF; Straight Alignment (Trim) <small style="opacity:0.75;">(Pulls right? Slide &minus; | Pulls left? Slide +)</small></label>
+              <span><span id="label-trim">-12%</span> <button id="btn-auto-trim" class="btn-secondary" type="button" style="padding:2px 8px;font-size:11px;margin-left:4px;">Auto-Align</button> <span id="badge-cal-saved" class="badge badge-sage hidden" style="font-size:10px;padding:1px 6px;">Saved &#x2713;</span></span>
             </div>
-            <input id="slider-trim" type="range" min="-20" max="20" step="0.5" value="-5.0" />
+            <input id="slider-trim" type="range" min="-20" max="20" step="1" value="-12" />
           </div>
 
           <div class="slider-group">
             <div class="slider-label">
-              <label for="slider-speed-scale">&#x26A1; Speed Gain (0.5x..1.5x)</label>
-              <span id="label-speed-scale">1.00x</span>
+              <label for="slider-speed">&#x1F422; AI Cruise Speed <small style="opacity:0.75;">(Safe poster-board range: 24%–32%)</small></label>
+              <span id="label-speed">32%</span>
             </div>
-            <input id="slider-speed-scale" type="range" min="0.5" max="1.5" step="0.05" value="1.0" />
-          </div>
-        </div>
-
-        <div id="ai-sliders" class="sliders">
-          <div class="slider-group">
-            <div class="slider-label">
-              <label for="slider-speed">Max Speed Cap</label>
-              <span id="label-speed">84%</span>
-            </div>
-            <input id="slider-speed" type="range" min="15" max="100" step="1" value="84" />
+            <input id="slider-speed" type="range" min="20" max="45" step="1" value="32" />
           </div>
 
           <div class="slider-group">
             <div class="slider-label">
-              <label for="slider-steer">Steering Gain</label>
-              <span id="label-steer">1.15x</span>
+              <label for="slider-steer">&#x21A9;&#xFE0F; Turn Sharpness <small style="opacity:0.75;">(Too wide? Increase | Zig-zag? Decrease)</small></label>
+              <span id="label-steer">1.45x</span>
             </div>
-            <input id="slider-steer" type="range" min="0.4" max="2.0" step="0.05" value="1.15" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-label">
-              <label for="slider-expo">Steering Expo (Smoothness)</label>
-              <span id="label-expo">0.55</span>
-            </div>
-            <input id="slider-expo" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
+            <input id="slider-steer" type="range" min="0.5" max="2.0" step="0.05" value="1.45" />
           </div>
         </div>
 
         <div class="drawer-actions">
-          <div class="field field-inline" style="min-width: 190px;">
-            <label for="select-pilot">AI Pilot</label>
-            <select id="select-pilot">
-              <option value="classic" selected>Hybrid PP+PID (Live Car)</option>
-              <option value="rl">RL-PPO (Simulator)</option>
-            </select>
-          </div>
-          <button id="btn-tuner-reset" class="btn-secondary" type="button">Reset Learned Params</button>
           <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
-            Download Race Logs (ZIP)
+            &#x2B07; Download Race Logs (ZIP)
           </a>
         </div>
       </div>
     </details>
   </div>
 
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=19"></script>
 </body>
 </html>

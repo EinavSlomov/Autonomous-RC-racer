@@ -241,8 +241,8 @@ class HybridController:
             alpha = math.atan2(target_y_m, lookahead)
             pp_steer = math.atan2(2.0 * self.wheelbase_m * math.sin(alpha), lookahead)
 
-            # 2. PID refinement on lateral + heading error
-            combined_error = lane.lateral_error + 0.35 * lane.heading_error
+            # 2. PID refinement on lateral + heading error (strong heading lookahead for sharp 90/180 deg turns)
+            combined_error = lane.lateral_error + 0.65 * lane.heading_error
             self._integral = float(
                 np.clip(self._integral + combined_error * dt_safe, -self.integral_limit, self.integral_limit)
             )
