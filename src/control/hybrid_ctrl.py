@@ -256,6 +256,9 @@ class HybridController:
             )
 
             raw_steer = (0.55 * pp_steer + 0.65 * pid_steer) * self.steering_gain
+            if lane.curvature > 0.20:
+                # Curvature feedforward boosts turn-in authority on sharp S-curves and hairpins
+                raw_steer += math.copysign(min(0.45, lane.curvature * 0.45), lane.heading_error)
             # Apply gentle deadband + mild expo in Autonomous AI so tight hairpins retain full authority
             ai_expo = min(0.20, self.steering_expo * 0.35)
             expo_steer = apply_steering_expo(raw_steer, expo=ai_expo, deadzone=self.steering_deadzone)

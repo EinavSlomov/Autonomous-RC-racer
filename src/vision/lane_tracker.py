@@ -132,6 +132,7 @@ class LaneTracker:
         self._missed_frames: int = 0
         self._total_frames: int = 0
         self._detected_frames: int = 0
+        self._seen_colored_roadbed: bool = False
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         self._vert_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 27))
         self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3))
@@ -153,6 +154,7 @@ class LaneTracker:
         self._last_heading_error = 0.0
         self._active_top_ratio = self.trapezoid_top_width_ratio
         self._active_bot_ratio = self.trapezoid_bottom_width_ratio
+        self._seen_colored_roadbed = False
 
     def _get_trapezoid_mask(self, width: int, roi_h: int, wide_hairpin: bool = False) -> np.ndarray:
         """Return cached perspective-matched trapezoidal binary mask (widened in tight hairpins)."""
@@ -235,7 +237,11 @@ class LaneTracker:
         # Only activate surface masking when the roadbed has a distinct color from neutral gray (e.g. pink/blue/green mat)
         chroma_strength = float(np.hypot(med_ab[0] - 128.0, med_ab[1] - 128.0))
         if chroma_strength < 10.0:
+            if self._seen_colored_roadbed:
+                # Car left the colored poster board onto neutral gray floor: block floor tile grout locks
+                return np.zeros((rh, rw), dtype=np.uint8)
             return None
+        self._seen_colored_roadbed = True
         dist_ab = np.linalg.norm(lab[:, :, 1:3] - med_ab, axis=2)
         mask = (dist_ab <= 15.0).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._road_open_kernel)
@@ -344,7 +350,7 @@ class LaneTracker:
                 starts = np.where(diffs == 1)[0]
                 ends = np.where(diffs == -1)[0]
                 max_run = int(np.max(ends - starts)) if len(starts) > 0 else 0
-                if max_run > int(self.BEV_H * 0.45):
+                if max_run > int(self.BEV_H * 0.30):
                     score += 45.0
 
             if bev_gray is not None and len(comp_ys) > 0:
@@ -534,12 +540,12 @@ class LaneTracker:
         assert poly is not None
         a, b, c = float(poly[0]), float(poly[1]), float(poly[2])
 
-        # Evaluate lateral error blending far lookahead (22%) and mid-frame (50%) for early corner entry
-        y_far = self.BEV_H * 0.22
-        y_mid = self.BEV_H * 0.50
+        # Evaluate lateral error blending far lookahead (16%) and mid-frame (42%) for early corner entry
+        y_far = self.BEV_H * 0.16
+        y_mid = self.BEV_H * 0.42
         x_far = a * (y_far ** 2) + b * y_far + c
         x_mid = a * (y_mid ** 2) + b * y_mid + c
-        x_eval = 0.65 * x_far + 0.35 * x_mid
+        x_eval = 0.75 * x_far + 0.25 * x_mid
         lateral_error = float(np.clip((x_eval - self.BEV_W * 0.5) / (self.BEV_W * 0.5), -1.0, 1.0))
 
         # Heading error at far lookahead: dx/dy (negative because y increases downward in image)
