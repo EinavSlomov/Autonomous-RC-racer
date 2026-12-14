@@ -525,16 +525,16 @@ class LaneTracker:
         assert poly is not None
         a, b, c = float(poly[0]), float(poly[1]), float(poly[2])
 
-        # Evaluate lateral error blending lookahead (45%) and near-bumper (72%) for tight turns
-        y_eval = self.BEV_H * 0.45
-        y_near = self.BEV_H * 0.72
-        x_far = a * (y_eval ** 2) + b * y_eval + c
-        x_near = a * (y_near ** 2) + b * y_near + c
-        x_eval = 0.55 * x_far + 0.45 * x_near
+        # Evaluate lateral error blending far lookahead (22%) and mid-frame (50%) for early corner entry
+        y_far = self.BEV_H * 0.22
+        y_mid = self.BEV_H * 0.50
+        x_far = a * (y_far ** 2) + b * y_far + c
+        x_mid = a * (y_mid ** 2) + b * y_mid + c
+        x_eval = 0.65 * x_far + 0.35 * x_mid
         lateral_error = float(np.clip((x_eval - self.BEV_W * 0.5) / (self.BEV_W * 0.5), -1.0, 1.0))
 
-        # Heading error: dx/dy (negative because y increases downward in image)
-        dx_dy = 2.0 * a * y_eval + b
+        # Heading error at far lookahead: dx/dy (negative because y increases downward in image)
+        dx_dy = 2.0 * a * y_far + b
         heading_error = float(np.arctan(-dx_dy))
 
         # Geometric curvature in normalized BEV units
