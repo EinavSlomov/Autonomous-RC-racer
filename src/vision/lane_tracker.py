@@ -235,10 +235,11 @@ class LaneTracker:
         if chroma_strength < 10.0:
             return None
         dist_ab = np.linalg.norm(lab[:, :, 1:3] - med_ab, axis=2)
-        mask = (dist_ab <= 16.0).astype(np.uint8) * 255
+        mask = (dist_ab <= 15.0).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._road_open_kernel)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._poster_dilate_kernel)
-        mask = cv2.dilate(mask, self._poster_dilate_kernel, iterations=1)
+        # Close narrow marker lines inside the poster board without dilating outward into room furniture
+        close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 9))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, close_k)
         if float(np.mean(mask > 0)) < 0.15:
             return None
         return mask
