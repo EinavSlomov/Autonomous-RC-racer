@@ -244,3 +244,25 @@ def test_adaptive_hairpin_roi_widens_on_sharp_curve() -> None:
     tracker._last_curvature = 0.50
     tracker.process_frame(frame_s)
     assert tracker._active_top_ratio >= 0.56
+
+
+def test_any_color_poster_board_with_shadows_cielab() -> None:
+    """CIELAB roadbed segmentation must handle non-pink poster boards (blue/yellow) + shadows."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.58))
+    # Blue poster board with gray room floor on the sides + dark shadow patch
+    for bg_bgr in [(225, 185, 120), (140, 225, 235)]:  # sky-blue & light-yellow BGR
+        tracker = LaneTracker()
+        frame = np.full((h, w, 3), (90, 92, 90), dtype=np.uint8)  # neutral gray room floor
+        cv2.rectangle(frame, (int(w * 0.18), roi_top), (int(w * 0.82), h), bg_bgr, -1)
+        # Cast soft shadow across left half of poster board
+        frame[roi_top:, int(w * 0.18) : w // 2] = (
+            frame[roi_top:, int(w * 0.18) : w // 2].astype(np.float32) * 0.72
+        ).astype(np.uint8)
+        # Dashed black centerline
+        for y0 in range(roi_top + 12, h - 18, 44):
+            cv2.line(frame, (w // 2, y0), (w // 2, min(h - 5, y0 + 24)), (22, 22, 24), 12)
+        res = tracker.process_frame(frame)
+        assert res.detected is True
+        assert res.polarity == "dark_on_light"
+        assert abs(res.lateral_error) < 0.15

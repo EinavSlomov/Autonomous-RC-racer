@@ -6,12 +6,12 @@ control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
 car_throttle_max_delta: 75
 hardware_calibration:
-  steering_trim_pct: -7.0
+  steering_trim_pct: -7.84
   speed_scale: 1.0
   auto_trim_enabled: true
 vision:
   roi_bottom_ratio: 0.42
-  trapezoid_top_width_ratio: 0.40
+  trapezoid_top_width_ratio: 0.4
   trapezoid_bottom_width_ratio: 0.58
   polarity_mode: auto
   clahe_clip_limit: 2.5
@@ -64,17 +64,17 @@ pid:
   kd: 0.22
   integral_limit: 0.35
 control:
-  steering_ema_alpha: 0.48
+  steering_ema_alpha: 0.78
   speed_ema_alpha: 0.35
   max_speed_cap_pct: 42.0
   cruise_speed_pct: 36.0
   min_speed_pct: 28.0
   cornering_steer_threshold: 0.25
   cornering_min_speed_pct: 28.0
-  steering_gain: 1.05
-  steering_expo: 0.65
-  steering_deadzone: 0.03
-  steering_slew_rate_per_sec: 4.2
+  steering_gain: 1.35
+  steering_expo: 0.25
+  steering_deadzone: 0.02
+  steering_slew_rate_per_sec: 12.0
   curvature_speed_gain: 1.25
   apex_bias_ratio: 0.08
   apex_curvature_threshold: 0.18
@@ -82,8 +82,8 @@ control:
   entry_decel_gain: 0.55
   exit_accel_boost: 0.2
   exit_steer_deflection_max: 0.35
-  straight_deadband_curvature: 0.1
-  straight_deadband_steer: 0.04
+  straight_deadband_curvature: 0.05
+  straight_deadband_steer: 0.015
   lost_line_frames_threshold: 5
   lost_line_crawl_speed_pct: 15.0
   recovery_max_heading_deg: 100.0

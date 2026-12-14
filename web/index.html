@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
 </head>
 <body>
   <div class="studio-shell">
@@ -25,8 +25,8 @@
         </div>
 
         <div id="pilot-switcher" class="mode-switcher" role="group" aria-label="AI Pilot">
-          <button class="pilot-btn active" data-pilot="rl">&#129504; RL Model</button>
-          <button class="pilot-btn" data-pilot="classic">&#128208; Classic</button>
+          <button class="pilot-btn active" data-pilot="classic">&#128208; Hybrid PP+PID</button>
+          <button class="pilot-btn" data-pilot="rl">&#129504; RL (Sim)</button>
         </div>
       </div>
 
@@ -222,8 +222,8 @@
           <div class="field field-inline" style="min-width: 190px;">
             <label for="select-pilot">AI Pilot</label>
             <select id="select-pilot">
-              <option value="rl">RL-PPO (Primary)</option>
-              <option value="classic">Classic Baseline</option>
+              <option value="classic" selected>Hybrid PP+PID (Live Car)</option>
+              <option value="rl">RL-PPO (Simulator)</option>
             </select>
           </div>
           <button id="btn-tuner-reset" class="btn-secondary" type="button">Reset Learned Params</button>
@@ -235,6 +235,6 @@
     </details>
   </div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

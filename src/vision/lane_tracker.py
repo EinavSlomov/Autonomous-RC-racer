@@ -134,6 +134,7 @@ class LaneTracker:
         self._vert_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 27))
         self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3))
         self._poster_dilate_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (21, 15))
+        self._road_open_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
         self._clahe = cv2.createCLAHE(
             clipLimit=self.clahe_clip_limit,
             tileGridSize=(self.clahe_tile_grid_size, self.clahe_tile_grid_size),
@@ -218,18 +219,27 @@ class LaneTracker:
             polarity_mode=self.polarity_mode,
         )
 
-    def _extract_pink_poster_mask(self, roi_bgr: np.ndarray) -> np.ndarray | None:
-        """Detect pink poster-board surface (R - G >= 16) so room floor/cabinets are ignored."""
-        b = roi_bgr[:, :, 0].astype(np.int16)
-        g = roi_bgr[:, :, 1].astype(np.int16)
-        r = roi_bgr[:, :, 2].astype(np.int16)
-        pink = ((r - g) >= 16) & (r >= 85) & ((r - b) >= 10)
-        if float(np.mean(pink)) < 0.12:
+    def _extract_roadbed_surface_mask(self, roi_bgr: np.ndarray) -> np.ndarray | None:
+        """Any-color roadbed segmentation in CIELAB chroma space (handles pink, white, blue, green, etc. & shadows)."""
+        rh, rw = roi_bgr.shape[:2]
+        if rh < 20 or rw < 20:
             return None
-        mask = (pink.astype(np.uint8)) * 255
-        # Dilate slightly so black marker dashes inside the poster board stay inside the mask
+        lab = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+        # Sample dominant surface chroma from bottom-center directly ahead of the front bumper
+        seed = lab[int(rh * 0.58) : int(rh * 0.94), int(rw * 0.30) : int(rw * 0.70)]
+        ab_vals = seed[:, :, 1:3].reshape(-1, 2)
+        med_ab = np.median(ab_vals, axis=0)
+        # Only activate surface masking when the roadbed has a distinct color from neutral gray (e.g. pink/blue/green mat)
+        chroma_strength = float(np.hypot(med_ab[0] - 128.0, med_ab[1] - 128.0))
+        if chroma_strength < 10.0:
+            return None
+        dist_ab = np.linalg.norm(lab[:, :, 1:3] - med_ab, axis=2)
+        mask = (dist_ab <= 16.0).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._road_open_kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._poster_dilate_kernel)
         mask = cv2.dilate(mask, self._poster_dilate_kernel, iterations=1)
+        if float(np.mean(mask > 0)) < 0.15:
+            return None
         return mask
 
     def _extract_white_mask_gray(
@@ -315,18 +325,20 @@ class LaneTracker:
                 score += 40.0
 
             # Prefer components flanked by road surface on BOTH sides (rejects outer borders & side cabinets)
-            # Sample local peak around centroid so dashed-line gaps never fail the peak check
+            # Sample actual component pixels so dashed-line gaps never distort the peak or y-row
             is_asphalt_flanked = True
             if bev_gray is not None:
-                iy = int(np.clip(round(cy), 0, self.BEV_H - 1))
-                ix = int(np.clip(round(cx), 0, self.BEV_W - 1))
-                lx = int(max(0, round(cx) - 14))
-                rx = int(min(self.BEV_W - 1, round(cx) + 14))
-                patch = bev_gray[max(0, iy - 6) : min(self.BEV_H, iy + 7), max(0, ix - 4) : min(self.BEV_W, ix + 5)]
-                line_peak = int(np.max(patch)) if patch.size > 0 else int(bev_gray[iy, ix])
-                flank_cap = max(95, line_peak - 22)
-                if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
-                    is_asphalt_flanked = False
+                comp_ys, comp_xs = np.where(labels == lbl)
+                if len(comp_ys) > 0:
+                    mid_pos = len(comp_ys) // 2
+                    iy = int(comp_ys[mid_pos])
+                    ix = int(comp_xs[mid_pos])
+                    lx = int(max(0, ix - 14))
+                    rx = int(min(self.BEV_W - 1, ix + 14))
+                    line_peak = int(np.percentile(bev_gray[comp_ys, comp_xs], 90))
+                    flank_cap = max(95, line_peak - 22)
+                    if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
+                        is_asphalt_flanked = False
 
             if is_asphalt_flanked:
                 asphalt_candidates.append((lbl, score))
@@ -450,9 +462,9 @@ class LaneTracker:
         bev_canon, polarity = self._canonicalize_bev_polarity(bev_gray)
         bev_surface_mask = None
         if polarity == "dark_on_light":
-            poster_roi_mask = self._extract_pink_poster_mask(roi)
-            if poster_roi_mask is not None:
-                bev_surface_mask = cv2.warpPerspective(poster_roi_mask, m_fwd, (self.BEV_W, self.BEV_H))
+            surface_roi_mask = self._extract_roadbed_surface_mask(roi)
+            if surface_roi_mask is not None:
+                bev_surface_mask = cv2.warpPerspective(surface_roi_mask, m_fwd, (self.BEV_W, self.BEV_H))
         white_mask = self._extract_white_mask_gray(
             bev_canon,
             is_dark_on_light=(polarity == "dark_on_light"),
