@@ -192,7 +192,16 @@ class RacingPipeline:
         self._lock = threading.RLock()
         self._mode: str = "simulator"
         self._drive_mode: str = "autonomous"
-        self._pilot_mode: str = "rl"  # "rl" (RL-PPO primary) or "classic" (Pure Pursuit + PID baseline)
+        cfg_pilot = "rl"
+        if self.control_config.exists():
+            try:
+                _cfg = yaml.safe_load(self.control_config.read_text(encoding="utf-8")) or {}
+                p = str(_cfg.get("pilot_mode", "rl")).lower()
+                if p in ("rl", "classic"):
+                    cfg_pilot = p
+            except Exception:
+                pass
+        self._pilot_mode: str = cfg_pilot  # "rl" or "classic"
         self._manual_wheel_norm: float = 0.0
         self._manual_throttle_norm: float = 0.0
         self._manual_steer_smoothed: float = 0.0

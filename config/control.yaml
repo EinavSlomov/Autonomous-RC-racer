@@ -1,18 +1,18 @@
 ai_server_url: ''
 rl_model_path: models/rl_racer_ppo.zip
-pilot_mode: rl
+pilot_mode: classic
 car_ip: 172.16.11.1
 control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
 car_throttle_max_delta: 75
 hardware_calibration:
-  steering_trim_pct: -5.0
+  steering_trim_pct: -7.0
   speed_scale: 1.0
   auto_trim_enabled: true
 vision:
-  roi_bottom_ratio: 0.52
-  trapezoid_top_width_ratio: 0.34
-  trapezoid_bottom_width_ratio: 0.48
+  roi_bottom_ratio: 0.42
+  trapezoid_top_width_ratio: 0.40
+  trapezoid_bottom_width_ratio: 0.58
   polarity_mode: auto
   clahe_clip_limit: 2.5
   clahe_tile_grid_size: 8
@@ -71,7 +71,7 @@ control:
   min_speed_pct: 28.0
   cornering_steer_threshold: 0.25
   cornering_min_speed_pct: 28.0
-  steering_gain: 0.80
+  steering_gain: 1.05
   steering_expo: 0.65
   steering_deadzone: 0.03
   steering_slew_rate_per_sec: 4.2

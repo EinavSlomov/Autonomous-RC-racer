@@ -95,9 +95,9 @@ class LaneTracker:
             else:
                 config = {}
 
-        self.roi_bottom_ratio: float = float(config.get("roi_bottom_ratio", 0.52))
-        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.34))
-        self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.48))
+        self.roi_bottom_ratio: float = float(config.get("roi_bottom_ratio", 0.42))
+        self.trapezoid_top_width_ratio: float = float(config.get("trapezoid_top_width_ratio", 0.40))
+        self.trapezoid_bottom_width_ratio: float = float(config.get("trapezoid_bottom_width_ratio", 0.58))
         self.clahe_clip_limit: float = float(config.get("clahe_clip_limit", 2.5))
         self.clahe_tile_grid_size: int = int(config.get("clahe_tile_grid_size", 8))
         self.polarity_mode: str = str(config.get("polarity_mode", "auto")).lower()
@@ -133,6 +133,7 @@ class LaneTracker:
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         self._vert_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 27))
         self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3))
+        self._poster_dilate_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (21, 15))
         self._clahe = cv2.createCLAHE(
             clipLimit=self.clahe_clip_limit,
             tileGridSize=(self.clahe_tile_grid_size, self.clahe_tile_grid_size),
@@ -217,9 +218,30 @@ class LaneTracker:
             polarity_mode=self.polarity_mode,
         )
 
-    def _extract_white_mask_gray(self, bev_gray: np.ndarray, is_dark_on_light: bool = False) -> np.ndarray:
+    def _extract_pink_poster_mask(self, roi_bgr: np.ndarray) -> np.ndarray | None:
+        """Detect pink poster-board surface (R - G >= 16) so room floor/cabinets are ignored."""
+        b = roi_bgr[:, :, 0].astype(np.int16)
+        g = roi_bgr[:, :, 1].astype(np.int16)
+        r = roi_bgr[:, :, 2].astype(np.int16)
+        pink = ((r - g) >= 16) & (r >= 85) & ((r - b) >= 10)
+        if float(np.mean(pink)) < 0.12:
+            return None
+        mask = (pink.astype(np.uint8)) * 255
+        # Dilate slightly so black marker dashes inside the poster board stay inside the mask
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._poster_dilate_kernel)
+        mask = cv2.dilate(mask, self._poster_dilate_kernel, iterations=1)
+        return mask
+
+    def _extract_white_mask_gray(
+        self,
+        bev_gray: np.ndarray,
+        is_dark_on_light: bool = False,
+        bev_surface_mask: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Extract lane markings from canonicalized BEV grayscale (white-on-dark or tophat black-on-light)."""
         valid_mask = bev_gray > 0
+        if bev_surface_mask is not None:
+            valid_mask = valid_mask & (bev_surface_mask > 0)
         valid_vals = bev_gray[valid_mask]
         if valid_vals.size < self.min_lane_pixels:
             return np.zeros_like(bev_gray)
@@ -293,13 +315,16 @@ class LaneTracker:
                 score += 40.0
 
             # Prefer components flanked by road surface on BOTH sides (rejects outer borders & side cabinets)
+            # Sample local peak around centroid so dashed-line gaps never fail the peak check
             is_asphalt_flanked = True
             if bev_gray is not None:
                 iy = int(np.clip(round(cy), 0, self.BEV_H - 1))
                 ix = int(np.clip(round(cx), 0, self.BEV_W - 1))
                 lx = int(max(0, round(cx) - 14))
                 rx = int(min(self.BEV_W - 1, round(cx) + 14))
-                flank_cap = max(95, int(bev_gray[iy, ix]) - 22)
+                patch = bev_gray[max(0, iy - 6) : min(self.BEV_H, iy + 7), max(0, ix - 4) : min(self.BEV_W, ix + 5)]
+                line_peak = int(np.max(patch)) if patch.size > 0 else int(bev_gray[iy, ix])
+                flank_cap = max(95, line_peak - 22)
                 if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
                     is_asphalt_flanked = False
 
@@ -423,7 +448,16 @@ class LaneTracker:
 
         bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
         bev_canon, polarity = self._canonicalize_bev_polarity(bev_gray)
-        white_mask = self._extract_white_mask_gray(bev_canon, is_dark_on_light=(polarity == "dark_on_light"))
+        bev_surface_mask = None
+        if polarity == "dark_on_light":
+            poster_roi_mask = self._extract_pink_poster_mask(roi)
+            if poster_roi_mask is not None:
+                bev_surface_mask = cv2.warpPerspective(poster_roi_mask, m_fwd, (self.BEV_W, self.BEV_H))
+        white_mask = self._extract_white_mask_gray(
+            bev_canon,
+            is_dark_on_light=(polarity == "dark_on_light"),
+            bev_surface_mask=bev_surface_mask,
+        )
         raw_poly, confidence, used_curb = self._fit_centerline_bev(
             white_mask, roi_bgr=roi, m_fwd=m_fwd, bev_gray=bev_canon
         )
