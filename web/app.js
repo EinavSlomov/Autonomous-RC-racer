@@ -100,15 +100,13 @@ function applyStatus(data) {
   }
 
   const isManualActive = !isVideoMode && state.driveMode === "manual";
-  if (el.pilotSwitcher) el.pilotSwitcher.classList.toggle("hidden", isManualActive);
+  if (el.pilotSwitcher) el.pilotSwitcher.classList.toggle("hidden", isManualActive || state.mode === "live");
   el.manualPanel.classList.toggle("hidden", !isManualActive);
   document.body.classList.toggle("manual-active", isManualActive);
 
-  // Collapse AI-only tuning sliders while Manual Drive console is active
+  // Collapse AI-only tuning sliders while Manual Drive console is active (keep drawer openable for ZIP logs!)
   if (el.aiTunerBox) el.aiTunerBox.classList.toggle("hidden", isManualActive);
   if (el.aiSliders) el.aiSliders.classList.toggle("hidden", isManualActive);
-  const tuningDrawer = document.getElementById("tuning-drawer");
-  if (tuningDrawer && isManualActive) tuningDrawer.open = false;
 
   // Show Run Summary Banner when paused after recording frames
   if (el.runSummaryBanner) {

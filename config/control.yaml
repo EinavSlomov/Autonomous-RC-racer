@@ -6,7 +6,7 @@ control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
 car_throttle_max_delta: 75
 hardware_calibration:
-  steering_trim_pct: -7.84
+  steering_trim_pct: -12.0
   speed_scale: 1.0
   auto_trim_enabled: true
 vision:
@@ -66,11 +66,11 @@ pid:
 control:
   steering_ema_alpha: 0.78
   speed_ema_alpha: 0.35
-  max_speed_cap_pct: 42.0
-  cruise_speed_pct: 36.0
-  min_speed_pct: 28.0
+  max_speed_cap_pct: 32.0
+  cruise_speed_pct: 29.0
+  min_speed_pct: 24.0
   cornering_steer_threshold: 0.25
-  cornering_min_speed_pct: 28.0
+  cornering_min_speed_pct: 24.0
   steering_gain: 1.35
   steering_expo: 0.25
   steering_deadzone: 0.02
@@ -85,7 +85,7 @@ control:
   straight_deadband_curvature: 0.05
   straight_deadband_steer: 0.015
   lost_line_frames_threshold: 5
-  lost_line_crawl_speed_pct: 15.0
+  lost_line_crawl_speed_pct: 22.0
   recovery_max_heading_deg: 100.0
   loop_stall_timeout_s: 2.5
 online_tuner:

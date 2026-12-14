@@ -343,6 +343,8 @@ class RacingPipeline:
                 self._source = VideoFileSource(target_video)
                 self._driver = MockCarDriver()
             else:
+                # Always use deterministic Hybrid PP+PID on Live Car (RL-PPO is simulator-only)
+                self._pilot_mode = "classic"
                 car_driver = TechFPVCarDriver(config_path=self.control_config, auto_start=True)
                 car_driver.update_calibration(
                     steering_trim_pct=self._steering_trim_pct,

@@ -127,6 +127,7 @@ class LaneTracker:
         self._last_heading_error: float = 0.0
         self._active_top_ratio: float = self.trapezoid_top_width_ratio
         self._active_bot_ratio: float = self.trapezoid_bottom_width_ratio
+        self._last_raw_mask: np.ndarray | None = None
         self._jump_reject_streak: int = 0
         self._total_frames: int = 0
         self._detected_frames: int = 0
@@ -277,9 +278,10 @@ class LaneTracker:
             thresh = max(self.white_min_threshold, min(238.0, 0.65 * float(otsu_t) + 0.35 * p_high))
             _, white_mask = cv2.threshold(bev_gray, thresh, 255, cv2.THRESH_BINARY)
 
-        white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        raw_mask = cv2.morphologyEx(white_mask, cv2.MORPH_OPEN, self._morph_kernel)
+        self._last_raw_mask = raw_mask
         # Vertical dash bridging in BEV to connect consecutive center dashes into one spine
-        white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_CLOSE, self._vert_close_kernel)
+        white_mask = cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, self._vert_close_kernel)
         return white_mask
 
     def _extract_red_mask_bgr(self, bev_bgr: np.ndarray) -> np.ndarray:
@@ -327,18 +329,31 @@ class LaneTracker:
             # Prefer components flanked by road surface on BOTH sides (rejects outer borders & side cabinets)
             # Sample actual component pixels so dashed-line gaps never distort the peak or y-row
             is_asphalt_flanked = True
-            if bev_gray is not None:
-                comp_ys, comp_xs = np.where(labels == lbl)
-                if len(comp_ys) > 0:
-                    mid_pos = len(comp_ys) // 2
-                    iy = int(comp_ys[mid_pos])
-                    ix = int(comp_xs[mid_pos])
-                    lx = int(max(0, ix - 14))
-                    rx = int(min(self.BEV_W - 1, ix + 14))
-                    line_peak = int(np.percentile(bev_gray[comp_ys, comp_xs], 90))
-                    flank_cap = max(95, line_peak - 22)
-                    if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
-                        is_asphalt_flanked = False
+            comp_ys, comp_xs = np.where(labels == lbl)
+            if self._last_raw_mask is not None and len(comp_ys) > 0:
+                # Penalize long solid border lines (> 45% BEV height continuous run) so dashed centerline wins
+                y_min, y_max = int(comp_ys.min()), int(comp_ys.max())
+                x_min, x_max = int(comp_xs.min()), int(comp_xs.max())
+                raw_sub = self._last_raw_mask[y_min : y_max + 1, x_min : x_max + 1]
+                row_has = (np.max(raw_sub, axis=1) > 0).astype(np.uint8)
+                padded = np.concatenate(([0], row_has, [0]))
+                diffs = np.diff(padded)
+                starts = np.where(diffs == 1)[0]
+                ends = np.where(diffs == -1)[0]
+                max_run = int(np.max(ends - starts)) if len(starts) > 0 else 0
+                if max_run > int(self.BEV_H * 0.45):
+                    score += 45.0
+
+            if bev_gray is not None and len(comp_ys) > 0:
+                mid_pos = len(comp_ys) // 2
+                iy = int(comp_ys[mid_pos])
+                ix = int(comp_xs[mid_pos])
+                lx = int(max(0, ix - 14))
+                rx = int(min(self.BEV_W - 1, ix + 14))
+                line_peak = int(np.percentile(bev_gray[comp_ys, comp_xs], 90))
+                flank_cap = max(95, line_peak - 22)
+                if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
+                    is_asphalt_flanked = False
 
             if is_asphalt_flanked:
                 asphalt_candidates.append((lbl, score))
