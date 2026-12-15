@@ -113,6 +113,7 @@ class TechFPVCarDriver(VehicleInterface):
 
         self._latest_frame: np.ndarray | None = None
         self._latest_frame_ts: float = 0.0
+        self._new_frame_event = threading.Event()
         self._ffmpeg_proc: subprocess.Popen[bytes] | None = None
         self._hb_thread: threading.Thread | None = None
         self._rtsp_thread: threading.Thread | None = None
@@ -200,6 +201,7 @@ class TechFPVCarDriver(VehicleInterface):
                     self._latest_frame = frame
                     self._latest_frame_ts = time.perf_counter()
                 self.rtsp_connected = True
+                self._new_frame_event.set()
             cap.release()
 
             if not self._stop_event.is_set():
@@ -239,6 +241,13 @@ class TechFPVCarDriver(VehicleInterface):
         for _ in range(5):
             self._send_udp_now(50.0, 0.0)
             time.sleep(0.01)
+
+    def wait_for_new_frame(self, timeout: float = 0.04) -> bool:
+        """Block until the RTSP thread delivers a fresh frame (eliminates polling sleep lag)."""
+        got = self._new_frame_event.wait(timeout=timeout)
+        if got:
+            self._new_frame_event.clear()
+        return got
 
     def get_latest_frame_age_ms(self) -> float:
         """Return age in milliseconds of the most recent RTSP frame (inf if none)."""

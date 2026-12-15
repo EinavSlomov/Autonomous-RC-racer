@@ -794,11 +794,16 @@ class RacingPipeline:
                 continue
 
             t_start = time.perf_counter()
-            self.step_once(record=True, dt=target_dt)
-            elapsed = time.perf_counter() - t_start
-            sleep_time = target_dt - elapsed
-            if sleep_time > 0.001:
-                time.sleep(sleep_time)
+            if mode == "live" and isinstance(self._driver, TechFPVCarDriver):
+                # Wake immediately when a new RTSP frame arrives (eliminates ~16-33ms poll sleep lag)
+                self._driver.wait_for_new_frame(timeout=0.04)
+                self.step_once(record=True, dt=target_dt)
+            else:
+                self.step_once(record=True, dt=target_dt)
+                elapsed = time.perf_counter() - t_start
+                sleep_time = target_dt - elapsed
+                if sleep_time > 0.001:
+                    time.sleep(sleep_time)
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
