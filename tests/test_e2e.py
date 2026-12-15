@@ -83,11 +83,11 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
 
 
 def test_fastapi_endpoints_and_ui_serving() -> None:
-    """Verify Warm Daylight UI and core REST endpoints respond cleanly."""
+    """Verify Telemetry Cockpit UI and core REST endpoints respond cleanly."""
     with TestClient(app) as client:
         r_home = client.get("/")
         assert r_home.status_code == 200
-        assert "Warm Daylight Racing Studio" in r_home.text
+        assert "Autonomous RC Racer" in r_home.text
 
         r_status = client.get("/api/status")
         assert r_status.status_code == 200

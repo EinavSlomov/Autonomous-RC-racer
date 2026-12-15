@@ -526,36 +526,52 @@ class FPVSimulator:
             borderValue=border_col,
         )
 
-        # Warm daylight studio horizon above horizon_y (isolated by ROI)
-        frame[:horizon_y, :] = (205, 198, 188)
-        cv2.rectangle(frame, (0, int(horizon_y * 0.62)), (self.FPV_W, horizon_y), (145, 136, 124), -1)
-        cv2.line(frame, (0, horizon_y), (self.FPV_W, horizon_y), (95, 92, 86), 2)
+        # Realistic lab/studio room horizon with vertical wall gradient & subtle baseboard
+        sky_grad = np.linspace(214, 178, horizon_y, dtype=np.uint8)[:, None, None]
+        frame[:horizon_y, :] = np.broadcast_to(
+            np.concatenate([sky_grad, sky_grad - 4, sky_grad - 10], axis=2),
+            (horizon_y, self.FPV_W, 3),
+        )
+        base_top = int(horizon_y * 0.80)
+        frame[base_top:horizon_y, :] = (118, 114, 108)
+        cv2.line(frame, (0, horizon_y), (self.FPV_W, horizon_y), (72, 70, 68), 2)
 
-        # Subtle RC car front bumper / hood silhouette at bottom 14 px
+        # Subtle wide-angle optical vignette + realistic RC front splitter silhouette
+        y_idx = np.linspace(-1.0, 1.0, self.FPV_H, dtype=np.float32)[:, None]
+        x_idx = np.linspace(-1.0, 1.0, self.FPV_W, dtype=np.float32)[None, :]
+        vig = 1.0 - 0.14 * (x_idx * x_idx + 0.55 * y_idx * y_idx)
+        frame = np.clip(frame.astype(np.float32) * vig[:, :, None], 0, 255).astype(np.uint8)
+
         bumper = np.array([
-            [int(self.FPV_W * 0.30), self.FPV_H],
-            [int(self.FPV_W * 0.36), self.FPV_H - 13],
-            [int(self.FPV_W * 0.64), self.FPV_H - 13],
-            [int(self.FPV_W * 0.70), self.FPV_H],
+            [int(self.FPV_W * 0.32), self.FPV_H],
+            [int(self.FPV_W * 0.37), self.FPV_H - 10],
+            [int(self.FPV_W * 0.63), self.FPV_H - 10],
+            [int(self.FPV_W * 0.68), self.FPV_H],
         ], dtype=np.int32)
-        cv2.fillPoly(frame, [bumper], (32, 34, 40))
-        cv2.polylines(frame, [bumper], isClosed=False, color=(216, 78, 29), thickness=2, lineType=cv2.LINE_AA)
+        cv2.fillPoly(frame, [bumper], (24, 26, 32))
+        cv2.polylines(frame, [bumper], isClosed=False, color=(64, 72, 86), thickness=1, lineType=cv2.LINE_AA)
 
         return frame
 
     def render_minimap(self) -> np.ndarray:
         """Render the top-down mini-map with RC car sprite, turning wheels, and lookahead dot."""
-        mini = self._minimap_base.copy()
+        # Clean dark telemetry backdrop with subtle track outline for modern F1-style mini-map
+        mini = cv2.addWeighted(self._minimap_base, 0.42, np.full_like(self._minimap_base, (26, 20, 14)), 0.58, 0.0)
         sx = self.MINIMAP_W / float(self.MAT_W_PX)
         sy = self.MINIMAP_H / float(self.MAT_H_PX)
 
-        # Lookahead target indicator ~18 waypoints ahead along centerline
         n_pts = len(self._centerline_px)
         if n_pts > 0:
+            track_pts = np.stack(
+                [self._centerline_px[:, 0] * sx, self._centerline_px[:, 1] * sy], axis=1
+            ).astype(np.int32)
+            cv2.polylines(mini, [track_pts], isClosed=True, color=(82, 92, 110), thickness=7, lineType=cv2.LINE_AA)
+            cv2.polylines(mini, [track_pts], isClosed=True, color=(190, 205, 225), thickness=1, lineType=cv2.LINE_AA)
+            # Lookahead target indicator ~18 waypoints ahead along centerline
             la_pt = self._centerline_px[(self._last_idx + 18) % n_pts]
             lx = int(round(la_pt[0] * sx))
             ly = int(round(la_pt[1] * sy))
-            cv2.circle(mini, (lx, ly), 5, (0, 215, 255), 2, lineType=cv2.LINE_AA)
+            cv2.circle(mini, (lx, ly), 5, (0, 220, 255), 2, lineType=cv2.LINE_AA)
 
         cx = self.x_m * self.PX_PER_M * sx
         cy = self.y_m * self.PX_PER_M * sy

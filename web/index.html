@@ -3,212 +3,241 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Autonomous FPV RC Racer — Warm Daylight Racing Studio</title>
-  <link rel="stylesheet" href="/static/styles.css?v=23" />
+  <title>Autonomous RC Racer — Telemetry &amp; Control Cockpit</title>
+  <link rel="stylesheet" href="/static/styles.css?v=24" />
 </head>
 <body>
   <div class="studio-shell">
-    <!-- Zone 1: Balanced 3-Zone Top Header Bar -->
+    <!-- Top Command Bar -->
     <header class="topbar card">
-      <!-- Left Zone: Status + Mode Switchers -->
       <div class="topbar-left">
-        <div class="brand-dot" id="status-dot" title="System Status"></div>
+        <div class="brand-wrap">
+          <span class="brand-dot" id="status-dot" title="System Status"></span>
+          <span class="brand-title">RC RACER</span>
+        </div>
+
         <div class="mode-switcher" role="group" aria-label="Source Mode">
-          <button class="mode-btn" data-mode="video">Video</button>
-          <button class="mode-btn" data-mode="simulator">Sim</button>
-          <button class="mode-btn active" data-mode="live">Car</button>
+          <button class="mode-btn active" data-mode="live">&#128663; Live Car</button>
+          <button class="mode-btn" data-mode="simulator">&#127937; Simulator</button>
         </div>
 
         <div id="drive-mode-switcher" class="mode-switcher" role="group" aria-label="Drive Mode">
-          <button class="drive-btn active" data-drive="autonomous">AI</button>
-          <button class="drive-btn" data-drive="manual">Manual</button>
+          <button class="drive-btn active" data-drive="autonomous">&#129302; AI</button>
+          <button class="drive-btn" data-drive="manual">&#127918; Manual</button>
         </div>
 
-        <div id="pilot-switcher" class="mode-switcher" role="group" aria-label="AI Pilot">
+        <div id="pilot-switcher" class="mode-switcher hidden" role="group" aria-label="AI Pilot">
           <button class="pilot-btn active" data-pilot="classic">&#128208; Hybrid PP+PID</button>
           <button class="pilot-btn" data-pilot="rl">&#129504; RL (Sim)</button>
         </div>
       </div>
 
-      <!-- Center Zone: Primary Run Controls -->
       <div class="topbar-center">
         <button id="btn-start-pause" class="btn-primary btn-start-hero" type="button">&#9654; Start</button>
         <button id="btn-reset" class="btn-secondary" type="button" title="Reset Run">&#8634; Reset</button>
       </div>
 
-      <!-- Right Zone: Emergency Stop -->
       <div class="topbar-right">
-        <button id="btn-estop" class="btn-estop" type="button">&#128721; STOP</button>
+        <span id="run-badge" class="badge badge-idle">PAUSED</span>
+        <button id="btn-estop" class="btn-estop" type="button" title="Spacebar = Emergency Stop">&#128721; STOP</button>
       </div>
     </header>
 
-    <!-- Zone 2: Large Center Stage -->
-    <main class="stage">
-      <section class="card stream-card">
-        <div class="card-header">
-          <h2>FPV Vision &amp; Trajectory Overlay</h2>
-          <span id="run-badge" class="badge badge-idle">PAUSED</span>
-        </div>
-        <div class="video-frame">
-          <img id="overlay-stream" src="/api/stream/overlay.mjpg" alt="FPV Overlay Stream" />
-        </div>
-        <div class="telemetry-strip">
-          <div class="metric">
-            <span class="metric-label">Wheel</span>
-            <span class="metric-value amber" id="val-wheel">50.0%</span>
-            <div class="steer-bar">
-              <div class="steer-center"></div>
-              <div class="steer-needle" id="steer-needle"></div>
+    <!-- Main 2-Column Telemetry Cockpit -->
+    <main class="cockpit-grid">
+      <!-- Left Stage: FPV Video + Live Telemetry + Manual Drive -->
+      <section class="stage-col">
+        <section class="card video-card">
+          <div class="card-header">
+            <h2>FPV Vision &amp; Trajectory Overlay</h2>
+            <span class="sub-hint">Real-Time Centerline &amp; Lookahead HUD</span>
+          </div>
+          <div class="video-frame">
+            <img id="overlay-stream" src="/api/stream/overlay.mjpg" alt="FPV Overlay Stream" />
+          </div>
+
+          <!-- Compact Telemetry Strip -->
+          <div class="telemetry-strip">
+            <div class="t-metric">
+              <span class="t-lbl">WHEEL</span>
+              <span class="t-val" id="val-wheel">50.0%</span>
+            </div>
+            <div class="t-metric">
+              <span class="t-lbl">SPEED</span>
+              <span class="t-val" id="val-speed">0.0%</span>
+            </div>
+            <div class="t-metric">
+              <span class="t-lbl">LOCK</span>
+              <span class="t-val" id="val-conf">0.00</span>
+            </div>
+            <div class="t-metric">
+              <span class="t-lbl">LAT ERR</span>
+              <span class="t-val" id="val-err">0.00</span>
+            </div>
+            <div class="t-metric">
+              <span class="t-lbl">VISION</span>
+              <span class="t-val" id="val-ms">0.0 ms</span>
+            </div>
+            <div class="t-metric">
+              <span class="t-lbl">FPS</span>
+              <span class="t-val" id="val-fps">0.0</span>
+            </div>
+            <div class="t-metric">
+              <span class="t-lbl">LAPS</span>
+              <span class="t-val" id="val-lap">0</span>
             </div>
           </div>
-          <div class="metric">
-            <span class="metric-label">Speed</span>
-            <span class="metric-value cobalt" id="val-speed">0.0%</span>
+        </section>
+
+        <!-- Manual Drive Console (Active when Manual is selected) -->
+        <section id="manual-panel" class="card manual-dock hidden">
+          <div class="manual-deck">
+            <div class="deck-throttle">
+              <div class="deck-header">
+                <h3>Speed Gear</h3>
+                <span id="label-manual-throttle" class="val-chip">0%</span>
+              </div>
+              <div class="gear-grid">
+                <button class="gear-btn" data-gear="0.52" type="button"><span class="g-key">1</span>SLOW <small>~22%</small></button>
+                <button class="gear-btn" data-gear="0.72" type="button"><span class="g-key">2</span>CRUISE <small>~30%</small></button>
+                <button class="gear-btn" data-gear="0.90" type="button"><span class="g-key">3</span>FAST <small>~38%</small></button>
+              </div>
+              <button class="btn-brake" id="btn-manual-stop" type="button">&#128721; BRAKE / 0% (Space)</button>
+            </div>
+
+            <div class="deck-steering">
+              <div class="deck-header">
+                <h3>Steering</h3>
+                <span id="label-manual-wheel" class="val-chip">50% STRAIGHT</span>
+              </div>
+              <div class="wheel-row">
+                <button id="btn-steer-left" class="btn-steer-nudge" type="button">&#9664; LEFT</button>
+                <div class="wheel-pad" id="touch-wheel" aria-label="Touch Steering Wheel">
+                  <div class="wheel-rim wheel-ring" id="wheel-visual">
+                    <div class="wheel-spoke"></div>
+                    <div class="wheel-center-dot"></div>
+                  </div>
+                </div>
+                <button id="btn-steer-right" class="btn-steer-nudge" type="button">RIGHT &#9654;</button>
+              </div>
+            </div>
           </div>
-          <div class="metric">
-            <span class="metric-label">Confidence</span>
-            <span class="metric-value sage" id="val-conf">0.00</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Lap</span>
-            <span class="metric-value sage" id="val-lap">0</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Pipeline FPS</span>
-            <span class="metric-value" id="val-fps">0.0</span>
-          </div>
-        </div>
+        </section>
       </section>
 
-      <aside class="card side-card">
-        <div class="card-header">
-          <h2>Track Mini-Map &amp; Source</h2>
-          <span id="tuner-badge" class="badge badge-sage">UCB Tuner Active</span>
-        </div>
-        <div class="minimap-frame">
-          <img id="minimap-stream" src="/api/stream/minimap.mjpg" alt="Simulator Mini-Map" />
-        </div>
-
-        <div class="source-controls">
-          <div class="field field-inline" id="layout-field">
-            <label for="select-layout">Track</label>
-            <select id="select-layout">
-              <option value="official_mat">Official Mat</option>
-              <option value="hairpins">Tight Hairpins</option>
-              <option value="chicane">High-Speed Chicane</option>
-            </select>
+      <!-- Right Sidebar: Simulator Mini-Map, Calibration, Replay & Logs -->
+      <aside class="sidebar-col">
+        <!-- Simulator Map & Layout (visible in Simulator mode) -->
+        <section id="minimap-card" class="card minimap-card hidden">
+          <div class="card-header">
+            <h2>Simulator Track &amp; Telemetry</h2>
+            <span id="val-progress" class="sub-hint">0% Lap</span>
           </div>
-
-          <div class="field field-inline hidden" id="video-field">
-            <label for="select-video">Video</label>
-            <select id="select-video"></select>
+          <div class="minimap-frame">
+            <img id="minimap-stream" src="/api/stream/minimap.mjpg" alt="Simulator Mini-Map" />
           </div>
-
-          <div id="ai-tuner-box">
-            <div class="tuner-summary" id="tuner-summary">
-              Adaptive Multiplier: <strong>1.00x</strong> &middot; Lookahead: <strong>+0.00 m</strong>
+          <div class="sim-controls">
+            <div class="field-row" id="layout-field">
+              <label for="select-layout">Track Layout</label>
+              <select id="select-layout">
+                <option value="official_mat">Official Mat</option>
+                <option value="hairpins">Sharp Hairpins</option>
+                <option value="chicane">S-Chicane</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="select-pilot">Sim Pilot</label>
+              <select id="select-pilot">
+                <option value="classic">Hybrid PP+PID (Baseline)</option>
+                <option value="rl">RL-PPO (Trained Model)</option>
+              </select>
             </div>
           </div>
-        </div>
+        </section>
+
+        <!-- Car Calibration & Tuning -->
+        <section class="card tuning-card">
+          <div class="card-header">
+            <h2>Car Calibration &amp; Tuning</h2>
+            <span id="badge-cal-saved" class="badge badge-sage hidden">Saved</span>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-trim">&#127919; Straight Alignment Trim</label>
+              <span id="label-trim" class="mono-val">-12.0%</span>
+            </div>
+            <input id="slider-trim" type="range" min="-20" max="20" step="0.5" value="-12" />
+            <span class="slider-hint">Negative = trim Left | Positive = trim Right</span>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="slider-speed-scale">&#9889; Motor Power Gain</label>
+              <span id="label-speed-scale" class="mono-val">1.00x</span>
+            </div>
+            <input id="slider-speed-scale" type="range" min="0.5" max="1.5" step="0.05" value="1.0" />
+          </div>
+
+          <div id="ai-sliders" class="ai-sliders-wrap">
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="slider-speed">&#128640; AI Cruise Speed</label>
+                <span id="label-speed" class="mono-val">32%</span>
+              </div>
+              <input id="slider-speed" type="range" min="20" max="50" step="1" value="32" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="slider-steer">&#8617;&#65039; Turn Sharpness</label>
+                <span id="label-steer" class="mono-val">1.65x</span>
+              </div>
+              <input id="slider-steer" type="range" min="0.5" max="2.5" step="0.05" value="1.65" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="slider-expo">Steering Expo</label>
+                <span id="label-expo" class="mono-val">0.00</span>
+              </div>
+              <input id="slider-expo" type="range" min="0" max="0.9" step="0.05" value="0" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Offline Video Replay & Race Logs (Ex4 Deliverables) -->
+        <section class="card logs-card">
+          <div class="card-header">
+            <h2>Offline Replay &amp; Race Logs</h2>
+            <span id="ai-tuner-box" class="sub-hint"><strong id="val-tuner-arm">Auto-Tuner Ready</strong></span>
+          </div>
+
+          <div class="field-row" id="video-field">
+            <label for="select-video">Recorded Video</label>
+            <div class="replay-row">
+              <select id="select-video"></select>
+              <button id="btn-load-video" class="btn-secondary btn-sm" type="button">&#9654; Replay</button>
+            </div>
+          </div>
+
+          <div class="action-row">
+            <button id="btn-download-zip" class="btn-primary btn-sm" type="button">&#128230; Export Race ZIP</button>
+            <button id="btn-reset-tuner" class="btn-secondary btn-sm" type="button">Reset Tuner</button>
+          </div>
+
+          <div id="run-summary-banner" class="summary-box hidden">
+            <div class="summary-top">
+              <strong>Run Summary</strong>
+              <span id="summary-verdict-badge" class="badge badge-sage">PASS</span>
+            </div>
+            <p id="summary-metrics-text" class="summary-metrics"></p>
+          </div>
+        </section>
       </aside>
     </main>
-
-    <!-- Run Summary Banner (shown when paused after recording frames) -->
-    <section id="run-summary-banner" class="card run-summary-banner hidden">
-      <div class="summary-left">
-        <span id="summary-verdict-badge" class="badge badge-sage">PASS</span>
-        <div id="summary-metrics-text" class="summary-metrics-text"></div>
-      </div>
-      <a class="btn-secondary" href="/api/summary/report" target="_blank" rel="noopener">Open Full Scorecard (HTML)</a>
-    </section>
-
-    <!-- Manual Drive Deck (visible in Manual Drive mode) -->
-    <section id="manual-panel" class="card manual-panel hidden">
-      <div class="card-header">
-        <h2>Manual Driving Console</h2>
-        <div class="manual-badges">
-          <span class="badge badge-idle">1/2/3 Gears &middot; A/D Steer &middot; Space = E-Stop</span>
-        </div>
-      </div>
-
-      <div class="manual-console-grid">
-        <!-- Left Thumb Zone: Latching 3-Gear Selector -->
-        <div class="throttle-zone card-sub">
-          <div class="slider-label">
-            <span>Speed Gear</span>
-            <span id="label-manual-throttle" class="console-readout">0%</span>
-          </div>
-          <div class="gear-stack" role="group" aria-label="Speed Gears">
-            <button class="btn-secondary gear-btn" data-gear="25" type="button">1 &middot; SLOW (25%)</button>
-            <button class="btn-secondary gear-btn" data-gear="45" type="button">2 &middot; MED (45%)</button>
-            <button class="btn-secondary gear-btn" data-gear="70" type="button">3 &middot; FAST (70%)</button>
-          </div>
-          <button id="btn-manual-stop" class="btn-stop-gear gear-btn active" data-gear="0" type="button">&#128721; STOP (0%)</button>
-        </div>
-
-        <!-- Right Thumb Zone: Steering -->
-        <div class="wheel-zone card-sub">
-          <div class="slider-label" style="width: 100%;">
-            <span>Steering</span>
-            <span id="label-manual-wheel" class="console-readout">50% STRAIGHT</span>
-          </div>
-          <div id="touch-wheel" class="touch-wheel" aria-label="Touch Steering Wheel">
-            <div class="wheel-ring">
-              <div class="wheel-spoke"></div>
-              <div class="wheel-hub">STEER</div>
-              <div class="wheel-marker"></div>
-            </div>
-          </div>
-          <div class="steer-tap-row">
-            <button id="btn-steer-left" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Left">&#9664; LEFT</button>
-            <button id="btn-steer-right" class="btn-secondary steer-tap-btn" type="button" aria-label="Steer Right">RIGHT &#9654;</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Zone 3: Collapsible Tuning & Logs Drawer -->
-    <details id="tuning-drawer" class="card tuning-drawer">
-      <summary class="tuning-summary">
-        <span>Tuning &amp; Logs</span>
-        <span class="badge badge-idle">Car Alignment &amp; Race Export</span>
-      </summary>
-      <div class="control-panel">
-        <div id="hw-calibration-sliders" class="sliders">
-          <div class="slider-group">
-            <div class="slider-label">
-              <label for="slider-trim">&#x1F3AF; Straight Alignment (Trim) <small style="opacity:0.75;">(Pulls right? Slide &minus; | Pulls left? Slide +)</small></label>
-              <span><span id="label-trim">-12%</span> <button id="btn-auto-trim" class="btn-secondary" type="button" style="padding:2px 8px;font-size:11px;margin-left:4px;">Auto-Align</button> <span id="badge-cal-saved" class="badge badge-sage hidden" style="font-size:10px;padding:1px 6px;">Saved &#x2713;</span></span>
-            </div>
-            <input id="slider-trim" type="range" min="-20" max="20" step="1" value="-12" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-label">
-              <label for="slider-speed">&#x1F422; AI Cruise Speed <small style="opacity:0.75;">(Safe poster-board range: 24%–32%)</small></label>
-              <span id="label-speed">32%</span>
-            </div>
-            <input id="slider-speed" type="range" min="20" max="45" step="1" value="32" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-label">
-              <label for="slider-steer">&#x21A9;&#xFE0F; Turn Sharpness <small style="opacity:0.75;">(Too wide? Increase | Zig-zag? Decrease)</small></label>
-              <span id="label-steer">1.65x</span>
-            </div>
-            <input id="slider-steer" type="range" min="0.5" max="2.5" step="0.05" value="1.65" />
-          </div>
-        </div>
-
-        <div class="drawer-actions">
-          <a id="btn-download" class="btn-download" href="/api/logs/download" download="race_logs.zip">
-            &#x2B07; Download Race Logs (ZIP)
-          </a>
-        </div>
-      </div>
-    </details>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

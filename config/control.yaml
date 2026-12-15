@@ -55,9 +55,9 @@ vision:
   - 60
 pure_pursuit:
   wheelbase_m: 0.044
-  lookahead_min_m: 0.10
-  lookahead_max_m: 0.35
-  lookahead_speed_gain: 0.12
+  lookahead_min_m: 0.065
+  lookahead_max_m: 0.24
+  lookahead_speed_gain: 0.10
 pid:
   kp: 1.15
   ki: 0.0

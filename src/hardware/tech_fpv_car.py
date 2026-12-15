@@ -151,6 +151,15 @@ class TechFPVCarDriver(VehicleInterface):
             "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|max_delay;0",
         )
         while not self._stop_event.is_set():
+            # Fast 250ms TCP port-554 reachability check so offline mode switches never stall 30s on FFmpeg
+            try:
+                probe = socket.create_connection((self.car_ip, 554), timeout=0.25)
+                probe.close()
+            except OSError:
+                self.rtsp_connected = False
+                self._stop_event.wait(0.8)
+                continue
+
             cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
             if not cap.isOpened():
                 cap.release()
@@ -268,9 +277,9 @@ class TechFPVCarDriver(VehicleInterface):
         self.emergency_stop()
         self._stop_event.set()
         if self._hb_thread is not None and self._hb_thread.is_alive():
-            self._hb_thread.join(timeout=1.0)
+            self._hb_thread.join(timeout=0.2)
         if self._rtsp_thread is not None and self._rtsp_thread.is_alive():
-            self._rtsp_thread.join(timeout=1.0)
+            self._rtsp_thread.join(timeout=0.05)
         try:
             self._sock.close()
         except OSError:

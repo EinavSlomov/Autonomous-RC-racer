@@ -26,6 +26,7 @@ const el = {
   pilotBtns: document.querySelectorAll(".pilot-btn"),
   layoutField: document.getElementById("layout-field"),
   videoField: document.getElementById("video-field"),
+  btnLoadVideo: document.getElementById("btn-load-video"),
   selectLayout: document.getElementById("select-layout"),
   selectVideo: document.getElementById("select-video"),
   selectPilot: document.getElementById("select-pilot"),
@@ -48,8 +49,12 @@ const el = {
   valWheel: document.getElementById("val-wheel"),
   valSpeed: document.getElementById("val-speed"),
   valConf: document.getElementById("val-conf"),
+  valErr: document.getElementById("val-err"),
+  valMs: document.getElementById("val-ms"),
   valLap: document.getElementById("val-lap"),
   valFps: document.getElementById("val-fps"),
+  valProgress: document.getElementById("val-progress"),
+  minimapCard: document.getElementById("minimap-card"),
   steerNeedle: document.getElementById("steer-needle"),
   tunerSummary: document.getElementById("tuner-summary"),
   manualPanel: document.getElementById("manual-panel"),
@@ -89,8 +94,8 @@ function applyStatus(data) {
     btn.classList.toggle("active", btn.dataset.drive === state.driveMode);
   });
 
-  el.layoutField.classList.toggle("hidden", state.mode !== "simulator");
-  el.videoField.classList.toggle("hidden", state.mode !== "video");
+  if (el.layoutField) el.layoutField.classList.toggle("hidden", state.mode !== "simulator");
+  if (el.minimapCard) el.minimapCard.classList.toggle("hidden", state.mode !== "simulator");
 
   // Hide Manual Drive in Recorded Video mode
   const isVideoMode = state.mode === "video";
@@ -181,6 +186,9 @@ function applyStatus(data) {
   el.valWheel.textContent = `${wheel.toFixed(1)}%`;
   el.valSpeed.textContent = `${speed.toFixed(1)}%`;
   el.valConf.textContent = Number(data.confidence ?? 0).toFixed(2);
+  if (el.valErr) el.valErr.textContent = Number(data.lateral_error ?? 0).toFixed(2);
+  if (el.valMs) el.valMs.textContent = `${Number(data.process_time_ms ?? 0).toFixed(1)} ms`;
+  if (el.valProgress) el.valProgress.textContent = `${Math.round(Number(data.lap_progress ?? 0) * 100)}% Lap`;
   el.valLap.textContent = String(data.lap_count ?? 0);
   el.valFps.textContent = Number(data.fps ?? 0).toFixed(1);
   el.steerNeedle.style.left = `${Math.max(0, Math.min(100, wheel))}%`;
@@ -250,6 +258,14 @@ el.driveBtns.forEach((btn) => {
 el.selectLayout.addEventListener("change", () => {
   postJson("/api/params", { layout: el.selectLayout.value });
 });
+if (el.btnLoadVideo) {
+  el.btnLoadVideo.addEventListener("click", () => {
+    postJson("/api/mode", {
+      mode: "video",
+      video_name: el.selectVideo.value || null,
+    });
+  });
+}
 el.selectVideo.addEventListener("change", () => {
   postJson("/api/params", { video_name: el.selectVideo.value });
 });
