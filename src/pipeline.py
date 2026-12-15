@@ -600,7 +600,37 @@ class RacingPipeline:
                         emergency_stopped=False,
                     )
             else:
-                if self._pilot_mode == "rl":
+                if (
+                    self._mode == "live"
+                    and isinstance(self._driver, TechFPVCarDriver)
+                    and not self._driver.rtsp_connected
+                ):
+                    cmd = ControlCommand(
+                        wheel_pct=50.0,
+                        speed_pct=0.0,
+                        steering_norm=0.0,
+                        throttle_norm=0.0,
+                        recovering=False,
+                        emergency_stopped=False,
+                    )
+                    pilot_label = "Autonomous AI (Standby)"
+                    inf_ms = 0.0
+                elif (
+                    self._mode == "live"
+                    and isinstance(self._driver, TechFPVCarDriver)
+                    and self._driver.get_latest_frame_age_ms() > 150.0
+                ):
+                    cmd = ControlCommand(
+                        wheel_pct=self._driver.last_wheel_pct,
+                        speed_pct=self.controller.min_speed_pct,
+                        steering_norm=0.0,
+                        throttle_norm=self.controller.min_speed_pct / 100.0,
+                        recovering=True,
+                        emergency_stopped=False,
+                    )
+                    pilot_label = "Autonomous AI (Stale Guard)"
+                    inf_ms = 0.0
+                elif self._pilot_mode == "rl":
                     cmd = self.rl_pilot.predict(frame, dt=step_dt)
                     pilot_label = f"RL-PPO ({self.rl_pilot.last_stats.backend})"
                     inf_ms = self.rl_pilot.last_stats.inference_ms

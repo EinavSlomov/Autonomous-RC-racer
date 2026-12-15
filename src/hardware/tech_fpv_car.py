@@ -72,7 +72,7 @@ class TechFPVCarDriver(VehicleInterface):
         car_ip: str = "172.16.11.1",
         control_port: int = 23458,
         rtsp_url: str = "rtsp://172.16.11.1/live/ch00_1",
-        heartbeat_hz: float = 20.0,
+        heartbeat_hz: float = 40.0,
         throttle_max_delta: int = 127,
         steering_trim_pct: float = 0.0,
         speed_scale: float = 1.0,
@@ -110,6 +110,7 @@ class TechFPVCarDriver(VehicleInterface):
         self._sock.settimeout(0.1)
 
         self._latest_frame: np.ndarray | None = None
+        self._latest_frame_ts: float = 0.0
         self._hb_thread: threading.Thread | None = None
         self._rtsp_thread: threading.Thread | None = None
 
@@ -169,6 +170,7 @@ class TechFPVCarDriver(VehicleInterface):
                     break
                 with self._lock:
                     self._latest_frame = frame
+                    self._latest_frame_ts = time.perf_counter()
                 self.rtsp_connected = True
             cap.release()
             if not self._stop_event.is_set():
@@ -208,6 +210,13 @@ class TechFPVCarDriver(VehicleInterface):
         for _ in range(5):
             self._send_udp_now(50.0, 0.0)
             time.sleep(0.01)
+
+    def get_latest_frame_age_ms(self) -> float:
+        """Return age in milliseconds of the most recent RTSP frame (inf if none)."""
+        with self._lock:
+            if not self.rtsp_connected or self._latest_frame_ts <= 0.0:
+                return float("inf")
+            return (time.perf_counter() - self._latest_frame_ts) * 1000.0
 
     def get_latest_frame(self) -> np.ndarray:
         """Return latest live RTSP frame, or a clean standby placeholder if disconnected."""

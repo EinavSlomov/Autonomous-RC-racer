@@ -84,7 +84,7 @@ class FPVSimulator:
         surface_theme: str = "asphalt",
     ) -> None:
         self.wheelbase_m = wheelbase_m
-        # Calibrated to physical Tech FPV Car (~0.10 m min turning radius / 20 cm diameter)
+        # Calibrated for 1:24 simulator mat hairpins
         self.max_steer_rad = math.radians(48.0)
         self.max_speed_mps = 1.65
         self.surface_theme: str = surface_theme if surface_theme in ("asphalt", "poster_board") else "asphalt"
