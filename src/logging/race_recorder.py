@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 from datetime import datetime
 from pathlib import Path
+import queue
+import threading
 from typing import Any, TextIO
 import zipfile
 import cv2
@@ -41,6 +43,8 @@ class RaceRecorder:
         self._detected_frames: int = 0
         self._off_track_frames: int = 0
         self._max_lap_count: int = 0
+        self._write_queue: queue.Queue[tuple[np.ndarray, np.ndarray] | None] = queue.Queue()
+        self._writer_thread: threading.Thread | None = None
 
     def start(self, width: int, height: int, fps: float | None = None) -> None:
         """Open video writers and CSV file for a new synchronized recording session."""
@@ -69,6 +73,22 @@ class RaceRecorder:
         self._detected_frames = 0
         self._off_track_frames = 0
         self._max_lap_count = 0
+        self._write_queue = queue.Queue()
+        self._writer_thread = threading.Thread(target=self._writer_loop, daemon=True)
+        self._writer_thread.start()
+
+    def _writer_loop(self) -> None:
+        while True:
+            item = self._write_queue.get()
+            if item is None:
+                self._write_queue.task_done()
+                break
+            orig, over = item
+            if self._orig_writer is not None:
+                self._orig_writer.write(orig)
+            if self._over_writer is not None:
+                self._over_writer.write(over)
+            self._write_queue.task_done()
 
     def record_frame(
         self,
@@ -100,8 +120,7 @@ class RaceRecorder:
         wheel_clamped = float(np.clip(wheel_pct, 0.0, 100.0))
         speed_clamped = float(np.clip(speed_pct, 0.0, 100.0))
 
-        self._orig_writer.write(original_frame)
-        self._over_writer.write(overlay_frame)
+        self._write_queue.put((original_frame.copy(), overlay_frame.copy()))
         self._csv_writer.writerow([f"{t:.4f}", self.frame_count, f"{wheel_clamped:.2f}", f"{speed_clamped:.2f}"])
         self.frame_count += 1
         self._vision_times_ms.append(float(vision_ms))
@@ -221,6 +240,10 @@ class RaceRecorder:
 
     def stop(self) -> None:
         """Flush and close all open writers."""
+        if self._writer_thread is not None and self._writer_thread.is_alive():
+            self._write_queue.put(None)
+            self._writer_thread.join(timeout=10.0)
+            self._writer_thread = None
         if self._orig_writer is not None:
             self._orig_writer.release()
             self._orig_writer = None
