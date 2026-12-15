@@ -313,7 +313,8 @@ class LaneTracker:
         if num_labels <= 1:
             return corridor
 
-        min_spine_area = 40
+        min_dash_area = 20
+        min_solid_area = 40
         dashed_asphalt: list[tuple[int, float]] = []
         dashed_fallback: list[tuple[int, float]] = []
         solid_asphalt: list[tuple[int, float]] = []
@@ -337,7 +338,7 @@ class LaneTracker:
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < min_spine_area:
+            if area < min_dash_area:
                 continue
             cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
             ref_x = (a * (cy ** 2) + b * cy + c) if has_prev else (self.BEV_W * 0.5)
@@ -348,6 +349,9 @@ class LaneTracker:
             if solid_raw_mask is not None and len(comp_ys) > 0:
                 if float(np.mean(solid_raw_mask[comp_ys, comp_xs])) >= 0.35:
                     is_solid = True
+
+            if is_solid and area < min_solid_area:
+                continue
 
             # Allow dashed candidates to break free from a stale/solid lock; enforce jump limit only within same class
             if has_prev and dist > self.max_lateral_jump_px and is_solid:
@@ -379,7 +383,9 @@ class LaneTracker:
             else:
                 (dashed_asphalt if is_asphalt_flanked else dashed_fallback).append((lbl, score))
 
-        pool = dashed_asphalt or dashed_fallback or solid_asphalt or solid_fallback
+        dashed_pool = dashed_asphalt or dashed_fallback
+        solid_pool = solid_asphalt or solid_fallback
+        pool = dashed_pool if dashed_pool else solid_pool
         if not pool:
             if has_prev:
                 self._jump_reject_streak += 1
@@ -388,9 +394,69 @@ class LaneTracker:
                     self._ema_poly = None
             return np.zeros_like(corridor)
 
-        # Centerline-only priority: fit exclusively to the single closest spine component
         best_lbl, _ = min(pool, key=lambda item: item[1])
         valid_labels = [best_lbl]
+
+        # Multi-dash curve chaining: connect all consecutive dashes of OUR centerline into the turn
+        if dashed_pool and len(dashed_pool) > 1:
+            all_dash_lbls = [lbl for lbl, _ in dashed_asphalt] + [lbl for lbl, _ in dashed_fallback]
+            visited = {best_lbl}
+            # Walk upward (toward horizon) from anchor dash
+            cur_x, cur_y = float(centroids[best_lbl][0]), float(centroids[best_lbl][1])
+            prev_dx_dy = 0.0
+            has_dir = False
+            for _ in range(8):
+                best_next = None
+                best_cost = 1e9
+                for cand in all_dash_lbls:
+                    if cand in visited:
+                        continue
+                    nx, ny = float(centroids[cand][0]), float(centroids[cand][1])
+                    dy = cur_y - ny
+                    if dy < 4.0 or dy > 95.0:
+                        continue
+                    pred_x = cur_x + (prev_dx_dy * dy if has_dir else 0.0)
+                    dx = abs(nx - pred_x)
+                    if dx > 85.0:
+                        continue
+                    cost = dx + 0.45 * dy
+                    if cost < best_cost:
+                        best_cost = cost
+                        best_next = cand
+                if best_next is None:
+                    break
+                nx, ny = float(centroids[best_next][0]), float(centroids[best_next][1])
+                dy = max(6.0, cur_y - ny)
+                prev_dx_dy = float(np.clip((nx - cur_x) / dy, -1.6, 1.6))
+                has_dir = True
+                cur_x, cur_y = nx, ny
+                visited.add(best_next)
+                valid_labels.append(best_next)
+
+            # Walk downward (toward front bumper) from anchor dash
+            cur_x, cur_y = float(centroids[best_lbl][0]), float(centroids[best_lbl][1])
+            for _ in range(4):
+                best_next = None
+                best_cost = 1e9
+                for cand in all_dash_lbls:
+                    if cand in visited:
+                        continue
+                    nx, ny = float(centroids[cand][0]), float(centroids[cand][1])
+                    dy = ny - cur_y
+                    if dy < 4.0 or dy > 95.0:
+                        continue
+                    dx = abs(nx - cur_x)
+                    if dx > 80.0:
+                        continue
+                    cost = dx + 0.45 * dy
+                    if cost < best_cost:
+                        best_cost = cost
+                        best_next = cand
+                if best_next is None:
+                    break
+                cur_x, cur_y = float(centroids[best_next][0]), float(centroids[best_next][1])
+                visited.add(best_next)
+                valid_labels.append(best_next)
 
         self._jump_reject_streak = 0
         keep_lut = np.zeros(num_labels, dtype=np.uint8)
