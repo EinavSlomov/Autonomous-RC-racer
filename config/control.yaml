@@ -10,7 +10,7 @@ hardware_calibration:
   speed_scale: 1.0
   auto_trim_enabled: false
 vision:
-  roi_bottom_ratio: 0.45
+  roi_bottom_ratio: 0.42
   trapezoid_top_width_ratio: 0.42
   trapezoid_bottom_width_ratio: 0.62
   polarity_mode: auto
@@ -43,7 +43,7 @@ vision:
   - 180
   - 255
   - 255
-  centerline_ema_alpha: 0.45
+  centerline_ema_alpha: 0.58
   min_lane_pixels: 45
   overlay_path_color:
   - 0
@@ -66,11 +66,11 @@ pid:
 control:
   steering_ema_alpha: 0.68
   speed_ema_alpha: 0.35
-  max_speed_cap_pct: 32.0
-  cruise_speed_pct: 28.0
-  min_speed_pct: 24.0
+  max_speed_cap_pct: 26.0
+  cruise_speed_pct: 25.0
+  min_speed_pct: 23.0
   cornering_steer_threshold: 0.25
-  cornering_min_speed_pct: 24.0
+  cornering_min_speed_pct: 23.0
   steering_gain: 1.40
   steering_expo: 0.0
   steering_deadzone: 0.02

@@ -238,14 +238,11 @@ class LaneTracker:
         seed = lab[int(rh * 0.58) : int(rh * 0.94), int(rw * 0.30) : int(rw * 0.70)]
         ab_vals = seed[:, :, 1:3].reshape(-1, 2)
         med_ab = np.median(ab_vals, axis=0)
-        # Only activate surface masking when the roadbed has a distinct color from neutral gray (e.g. pink/blue/green mat)
+        # Only activate chroma surface masking when roadbed has distinct color (pink/blue/green);
+        # for neutral white poster board or dark asphalt, return None so pure grayscale contrast handles all tracks!
         chroma_strength = float(np.hypot(med_ab[0] - 128.0, med_ab[1] - 128.0))
         if chroma_strength < 10.0:
-            if self._seen_colored_roadbed:
-                # Car left the colored poster board onto neutral gray floor: block floor tile grout locks
-                return np.zeros((rh, rw), dtype=np.uint8)
             return None
-        self._seen_colored_roadbed = True
         dist_ab = np.linalg.norm(lab[:, :, 1:3] - med_ab, axis=2)
         mask = (dist_ab <= 15.0).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._road_open_kernel)
