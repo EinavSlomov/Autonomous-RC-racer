@@ -172,12 +172,6 @@ class TechFPVCarDriver(VehicleInterface):
         return offset == total
 
     def _rtsp_loop(self) -> None:
-        ffmpeg_exe = self._find_ffmpeg()
-        frame_w, frame_h = 848, 478
-        yuv_bytes = frame_w * frame_h * 3 // 2
-        yuv_buf = bytearray(yuv_bytes)
-
-        ffmpeg_fails = 0
         while not self._stop_event.is_set():
             # Fast 250ms TCP port-554 reachability check so offline mode switches never stall 30s on FFmpeg
             try:
@@ -188,92 +182,25 @@ class TechFPVCarDriver(VehicleInterface):
                 self._stop_event.wait(0.8)
                 continue
 
-            if ffmpeg_exe and ffmpeg_fails < 2:
-                cmd = [
-                    ffmpeg_exe,
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-rtsp_transport",
-                    "tcp",
-                    "-fflags",
-                    "nobuffer",
-                    "-flags",
-                    "low_delay",
-                    "-max_delay",
-                    "0",
-                    "-probesize",
-                    "32768",
-                    "-analyzeduration",
-                    "200000",
-                    "-i",
-                    self.rtsp_url,
-                    "-an",
-                    "-sn",
-                    "-vf",
-                    f"scale={frame_w}:{frame_h}",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-f",
-                    "rawvideo",
-                    "pipe:1",
-                ]
-                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    bufsize=0,
-                    creationflags=creation_flags,
-                )
-                self._ffmpeg_proc = proc
-                assert proc.stdout is not None
-                got_any = False
-                try:
-                    while not self._stop_event.is_set():
-                        if not self._read_exact(proc.stdout, yuv_buf):
-                            self.rtsp_connected = False
-                            break
-                        got_any = True
-                        ffmpeg_fails = 0
-                        yuv = np.frombuffer(yuv_buf, dtype=np.uint8).reshape((frame_h * 3 // 2, frame_w))
-                        bgr = cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_I420)
-                        with self._lock:
-                            self._latest_frame = bgr
-                            self._latest_frame_ts = time.perf_counter()
-                        self.rtsp_connected = True
-                finally:
-                    self._ffmpeg_proc = None
-                    if not got_any:
-                        ffmpeg_fails += 1
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=0.2)
-                    except Exception:
-                        pass
-            else:
-                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay"
-                cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
-                if not cap.isOpened():
-                    cap.release()
-                    cap = cv2.VideoCapture(self.rtsp_url)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                if not cap.isOpened():
-                    self.rtsp_connected = False
-                    cap.release()
-                    self._stop_event.wait(1.0)
-                    continue
-                self.rtsp_connected = True
-                while not self._stop_event.is_set():
-                    ok, frame = cap.read()
-                    if not ok or frame is None:
-                        self.rtsp_connected = False
-                        break
-                    with self._lock:
-                        self._latest_frame = frame
-                        self._latest_frame_ts = time.perf_counter()
-                    self.rtsp_connected = True
+            cap = cv2.VideoCapture(self.rtsp_url)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if not cap.isOpened():
+                self.rtsp_connected = False
                 cap.release()
+                self._stop_event.wait(0.8)
+                continue
+
+            self.rtsp_connected = True
+            while not self._stop_event.is_set():
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    self.rtsp_connected = False
+                    break
+                with self._lock:
+                    self._latest_frame = frame
+                    self._latest_frame_ts = time.perf_counter()
+                self.rtsp_connected = True
+            cap.release()
 
             if not self._stop_event.is_set():
                 self._stop_event.wait(0.3)

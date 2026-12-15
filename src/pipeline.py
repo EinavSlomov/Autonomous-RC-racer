@@ -252,8 +252,10 @@ class RacingPipeline:
         self._segment_window_frames = 45
         self._fps_ema = 30.0
 
-        # Render initial preview frame so the UI immediately shows a crisp image
+        # Render initial preview frame and keep background preview loop alive
         self._render_idle_preview()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
 
     def list_sample_videos(self) -> list[str]:
         """Return sorted list of available sample video filenames."""
@@ -778,10 +780,17 @@ class RacingPipeline:
         while not self._stop_event.is_set():
             with self._lock:
                 is_running = self._running
+                mode = self._mode
                 target_dt = 1.0 / max(1.0, self._source.fps)
 
             if not is_running:
-                time.sleep(0.05)
+                if mode == "live":
+                    with self._lock:
+                        if not self._running and self._mode == "live":
+                            self._render_idle_preview()
+                    time.sleep(0.065)
+                else:
+                    time.sleep(0.05)
                 continue
 
             t_start = time.perf_counter()
