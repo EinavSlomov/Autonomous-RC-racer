@@ -313,7 +313,7 @@ class LaneTracker:
         if num_labels <= 1:
             return corridor
 
-        min_dash_area = 20
+        min_dash_area = 28
         min_solid_area = 40
         dashed_asphalt: list[tuple[int, float]] = []
         dashed_fallback: list[tuple[int, float]] = []
@@ -353,11 +353,10 @@ class LaneTracker:
             if is_solid and area < min_solid_area:
                 continue
 
-            # Allow dashed candidates to break free from a stale/solid lock; enforce jump limit only within same class
-            if has_prev and dist > self.max_lateral_jump_px and is_solid:
-                continue
-
             center_dist = abs(cx - self.BEV_W * 0.5)
+            # Allow centered dashed candidates to break free from a stale/solid lock, but reject far edge distractors
+            if has_prev and dist > self.max_lateral_jump_px and (is_solid or center_dist > self.BEV_W * 0.25):
+                continue
             # Score primarily by proximity to BEV horizontal center so dashed center beats outer borders
             score = 0.70 * center_dist + 0.30 * dist
             if center_dist > self.BEV_W * 0.24:
@@ -385,7 +384,13 @@ class LaneTracker:
 
         dashed_pool = dashed_asphalt or dashed_fallback
         solid_pool = solid_asphalt or solid_fallback
-        pool = dashed_pool if dashed_pool else solid_pool
+        if dashed_pool and solid_pool:
+            best_d_score = min(item[1] for item in dashed_pool)
+            best_s_score = min(item[1] for item in solid_pool)
+            # Prefer dashed centerline unless solid line is dead-centered and dashed is a far edge fragment
+            pool = solid_pool if (best_s_score < 20.0 and best_d_score > 40.0) else dashed_pool
+        else:
+            pool = dashed_pool if dashed_pool else solid_pool
         if not pool:
             if has_prev:
                 self._jump_reject_streak += 1
@@ -417,7 +422,7 @@ class LaneTracker:
                         continue
                     pred_x = cur_x + (prev_dx_dy * dy if has_dir else 0.0)
                     dx = abs(nx - pred_x)
-                    if dx > 85.0:
+                    if dx > 52.0:
                         continue
                     cost = dx + 0.45 * dy
                     if cost < best_cost:
@@ -446,7 +451,7 @@ class LaneTracker:
                     if dy < 4.0 or dy > 95.0:
                         continue
                     dx = abs(nx - cur_x)
-                    if dx > 80.0:
+                    if dx > 52.0:
                         continue
                     cost = dx + 0.45 * dy
                     if cost < best_cost:

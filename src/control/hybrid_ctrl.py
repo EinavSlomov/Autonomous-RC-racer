@@ -276,9 +276,9 @@ class HybridController:
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
             base_severity = (
                 lane.curvature * self.curvature_speed_gain
-                + 0.85 * abs(lane.lateral_error)
-                + 0.70 * abs(lane.heading_error)
-                + 0.45 * abs(self._ema_steer)
+                + 0.75 * abs(lane.lateral_error)
+                + 0.25 * abs(lane.heading_error)
+                + 0.40 * abs(self._ema_steer)
             )
             if delta_kappa > 0.008:
                 # Corner entry: curvature increasing -> decelerate proactively
