@@ -64,17 +64,17 @@ pid:
   kd: 0.18
   integral_limit: 0.35
 control:
-  steering_ema_alpha: 0.88
+  steering_ema_alpha: 0.72
   speed_ema_alpha: 0.35
   max_speed_cap_pct: 32.0
   cruise_speed_pct: 28.0
   min_speed_pct: 24.0
   cornering_steer_threshold: 0.25
   cornering_min_speed_pct: 24.0
-  steering_gain: 1.65
+  steering_gain: 1.30
   steering_expo: 0.0
   steering_deadzone: 0.02
-  steering_slew_rate_per_sec: 25.0
+  steering_slew_rate_per_sec: 18.0
   curvature_speed_gain: 1.25
   apex_bias_ratio: 0.08
   apex_curvature_threshold: 0.18
@@ -83,7 +83,7 @@ control:
   exit_accel_boost: 0.2
   exit_steer_deflection_max: 0.35
   straight_deadband_curvature: 0.05
-  straight_deadband_steer: 0.045
+  straight_deadband_steer: 0.02
   lost_line_frames_threshold: 5
   lost_line_crawl_speed_pct: 22.0
   recovery_max_heading_deg: 100.0

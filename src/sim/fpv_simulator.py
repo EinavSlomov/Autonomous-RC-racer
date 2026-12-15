@@ -310,42 +310,36 @@ class FPVSimulator:
                         lineType=cv2.LINE_AA,
                     )
         else:
-            # Textured sage-green infield turf
-            mat[:, :] = (76, 116, 72)
-            for stripe_y in range(0, self.MAT_H_PX, 80):
-                cv2.rectangle(mat, (0, stripe_y), (self.MAT_W_PX, stripe_y + 40), (82, 124, 78), -1)
+            # Sleek indoor motorsport test circuit: textured dark-slate concrete apron + grid
+            mat[:, :] = (58, 62, 68)
+            for gx in range(0, self.MAT_W_PX, 70):
+                cv2.line(mat, (gx, 0), (gx, self.MAT_H_PX), (64, 68, 75), 1)
+            for gy in range(0, self.MAT_H_PX, 70):
+                cv2.line(mat, (0, gy), (self.MAT_W_PX, gy), (64, 68, 75), 1)
 
-            turf_noise = rng.integers(-6, 7, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
-            mat = np.clip(mat.astype(np.int16) + turf_noise, 0, 255).astype(np.uint8)
+            floor_noise = rng.integers(-5, 6, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
+            mat = np.clip(mat.astype(np.int16) + floor_noise, 0, 255).astype(np.uint8)
 
-            if self.layout == "official_mat":
-                self._draw_mat_details(mat)
-
-            # 2. Alternating red/white curbs along track border
-            curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 22
+            # 2. Muted motorsport rumble curbs along track border
+            curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 20
             seg_len = 9
             for i in range(0, n, seg_len):
                 j = (i + seg_len) % n
                 is_red = (i // seg_len) % 2 == 0
-                color = (35, 35, 205) if is_red else (238, 238, 238)
+                color = (42, 42, 165) if is_red else (224, 226, 230)
                 cv2.line(mat, tuple(pts[i]), tuple(pts[j]), color, curb_thickness, lineType=cv2.LINE_AA)
 
-            # 3. Dark asphalt track surface
+            # 3. Realistic textured charcoal asphalt track surface
             cv2.polylines(
                 mat,
                 [pts.reshape(-1, 1, 2)],
                 isClosed=True,
-                color=(42, 42, 46),
+                color=(36, 38, 42),
                 thickness=self.TRACK_HALF_WIDTH_PX * 2,
                 lineType=cv2.LINE_AA,
             )
 
-            # 4. Yellow transverse road markings on upper-middle straight (official_mat)
-            if self.layout == "official_mat":
-                for yx in range(490, 670, 26):
-                    cv2.line(mat, (yx, 405), (yx, 465), (0, 215, 245), 5, lineType=cv2.LINE_AA)
-
-            # 5. Dashed white centerline
+            # 4. Dashed white centerline
             dash_period = 12
             dash_on = 7
             for i in range(0, n, dash_period):
@@ -516,7 +510,7 @@ class FPVSimulator:
         ])
 
         m = cv2.getPerspectiveTransform(src_mat, dst_fpv)
-        border_col = (194, 182, 232) if self.surface_theme == "poster_board" else (76, 116, 72)
+        border_col = (194, 182, 232) if self.surface_theme == "poster_board" else (58, 62, 68)
         frame = cv2.warpPerspective(
             self._mat_img,
             m,

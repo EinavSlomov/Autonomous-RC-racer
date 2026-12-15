@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous RC Racer — Telemetry &amp; Control Cockpit</title>
-  <link rel="stylesheet" href="/static/styles.css?v=24" />
+  <link rel="stylesheet" href="/static/styles.css?v=25" />
 </head>
 <body>
   <div class="studio-shell">
@@ -27,8 +27,8 @@
         </div>
 
         <div id="pilot-switcher" class="mode-switcher hidden" role="group" aria-label="AI Pilot">
-          <button class="pilot-btn active" data-pilot="classic">&#128208; Hybrid PP+PID</button>
-          <button class="pilot-btn" data-pilot="rl">&#129504; RL (Sim)</button>
+          <button class="pilot-btn active" data-pilot="classic">&#129302; Autonomous AI (Default)</button>
+          <button class="pilot-btn" data-pilot="rl">&#129504; RL (Optional)</button>
         </div>
       </div>
 
@@ -146,10 +146,10 @@
               </select>
             </div>
             <div class="field-row">
-              <label for="select-pilot">Sim Pilot</label>
+              <label for="select-pilot">Sim Algorithm</label>
               <select id="select-pilot">
-                <option value="classic">Hybrid PP+PID (Baseline)</option>
-                <option value="rl">RL-PPO (Trained Model)</option>
+                <option value="classic">Autonomous AI (Default — Same as Car)</option>
+                <option value="rl">RL-PPO (Optional Ex4)</option>
               </select>
             </div>
           </div>
@@ -191,9 +191,9 @@
             <div class="slider-group">
               <div class="slider-header">
                 <label for="slider-steer">&#8617;&#65039; Turn Sharpness</label>
-                <span id="label-steer" class="mono-val">1.65x</span>
+                <span id="label-steer" class="mono-val">1.30x</span>
               </div>
-              <input id="slider-steer" type="range" min="0.5" max="2.5" step="0.05" value="1.65" />
+              <input id="slider-steer" type="range" min="0.5" max="2.5" step="0.05" value="1.30" />
             </div>
 
             <div class="slider-group">
@@ -238,6 +238,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>
