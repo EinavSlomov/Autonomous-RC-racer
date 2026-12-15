@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous RC Racer — Telemetry &amp; Control Cockpit</title>
-  <link rel="stylesheet" href="/static/styles.css?v=26" />
+  <link rel="stylesheet" href="/static/styles.css?v=27" />
 </head>
 <body>
   <div class="studio-shell">
@@ -198,7 +198,7 @@
         <section class="card logs-card">
           <div class="card-header">
             <h2>Offline Replay &amp; Race Logs</h2>
-            <span id="ai-tuner-box" class="sub-hint"><strong id="val-tuner-arm">Auto-Tuner Ready</strong></span>
+            <span id="ai-tuner-box" class="sub-hint"><strong id="tuner-summary">Auto-Tuner Ready</strong></span>
           </div>
 
           <div class="field-row" id="video-field">
@@ -210,8 +210,8 @@
           </div>
 
           <div class="action-row">
-            <button id="btn-download-zip" class="btn-primary btn-sm" type="button">&#128230; Export Race ZIP</button>
-            <button id="btn-reset-tuner" class="btn-secondary btn-sm" type="button">Reset Tuner</button>
+            <a id="btn-download-zip" href="/api/logs/download" download="race_logs.zip" class="btn-primary btn-sm" style="text-align:center;text-decoration:none;">&#128230; Export Race ZIP</a>
+            <button id="btn-tuner-reset" class="btn-secondary btn-sm" type="button">Reset Tuner</button>
           </div>
 
           <div id="run-summary-banner" class="summary-box hidden">
@@ -226,6 +226,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=27"></script>
 </body>
 </html>
