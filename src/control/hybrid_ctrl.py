@@ -217,13 +217,9 @@ class HybridController:
 
             # 1. Pure Pursuit geometric steering component with Dynamic Apex Racing-Line Offset
             speed_frac = self._ema_speed_pct / 100.0
-            lookahead = float(
-                np.clip(
-                    self.lookahead_min_m + self.lookahead_speed_gain * speed_frac + self.lookahead_offset_m,
-                    self.lookahead_min_m * 0.75,
-                    self.lookahead_max_m,
-                )
-            )
+            # 1. Unified Latency-Compensated Stanley + Curvature Feedforward Controller
+            # Compensates ~170ms camera transport lag via lookahead heading + curvature feedforward
+            speed_frac = float(np.clip(self._ema_speed_pct / max(1.0, self.max_speed_cap_pct), 0.25, 1.0))
             effective_lat_error = lane.lateral_error
             if (
                 self.apex_curvature_threshold < lane.curvature <= self.apex_hairpin_curvature_cutoff
@@ -238,41 +234,21 @@ class HybridController:
                 apex_offset = apex_strength * self.apex_bias_ratio * turn_dir
                 effective_lat_error = float(np.clip(lane.lateral_error + apex_offset, -0.90, 0.90))
 
-            # Lateral target offset in meters (track half-width ~ 0.22 m on 1:24 mat)
-            target_y_m = effective_lat_error * 0.22
-            alpha = math.atan2(target_y_m, lookahead)
-            pp_steer = math.atan2(2.0 * self.wheelbase_m * math.sin(alpha), lookahead)
-
-            # 2. PID refinement on lateral + heading error (strong heading lookahead for sharp 90/180 deg turns)
-            combined_error = lane.lateral_error + 0.65 * lane.heading_error
-            self._integral = float(
-                np.clip(self._integral + combined_error * dt_safe, -self.integral_limit, self.integral_limit)
+            # Stanley law: heading error + bounded atan cross-track correction + curvature feedforward
+            heading_term = 1.10 * lane.heading_error
+            crosstrack_term = math.atan2(self.kp * effective_lat_error, speed_frac + 0.35)
+            ff_term = (
+                math.copysign(min(0.45, lane.curvature * 0.45), lane.heading_error)
+                if lane.curvature > 0.12
+                else 0.0
             )
-            raw_deriv = (combined_error - self._prev_error) / dt_safe
-            self._prev_error = combined_error
-            self._ema_deriv = 0.35 * raw_deriv + 0.65 * self._ema_deriv
-            d_term = float(np.clip(self.kd * self._ema_deriv, -0.25, 0.25))
+            raw_steer = (heading_term + crosstrack_term + ff_term) * self.steering_gain
 
-            pid_steer = (
-                self.kp * combined_error
-                + self.ki * self._integral
-                + d_term
-            )
-
-            base_steer = 0.55 * pp_steer + 0.65 * pid_steer
-            # Smooth progressive steering: gentle on straightaways (|base_steer| < 0.06),
-            # full gain + curvature feedforward on corner entry so turns start early without overshooting
-            if abs(base_steer) < 0.06 and lane.curvature < 0.12:
-                raw_steer = base_steer * 0.80
-            else:
-                raw_steer = base_steer * self.steering_gain
-                if lane.curvature > 0.18:
-                    raw_steer += math.copysign(min(0.40, lane.curvature * 0.40), lane.heading_error)
             # Apply gentle deadband + mild expo in Autonomous AI so tight hairpins retain full authority
             ai_expo = min(0.20, self.steering_expo * 0.35)
             expo_steer = apply_steering_expo(raw_steer, expo=ai_expo, deadzone=self.steering_deadzone)
 
-            # EMA + slew-rate smoothing for progressive, non-jerky steering
+            # Smooth single-stage EMA + slew-rate limiting
             ema_target = float(
                 np.clip(
                     self.steering_ema_alpha * expo_steer + (1.0 - self.steering_ema_alpha) * self._ema_steer,
@@ -284,7 +260,7 @@ class HybridController:
                 self._ema_steer, ema_target, self.steering_slew_rate_per_sec, dt_safe
             )
 
-            # Straightline micro-deadband: suppress sub-2% steering jitter on straights
+            # Straightline micro-deadband: suppress sub-1.5% jitter on straights without delaying corner entry
             if (
                 lane.curvature < self.straight_deadband_curvature
                 and abs(self._ema_steer) < self.straight_deadband_steer
@@ -295,17 +271,16 @@ class HybridController:
                 self._last_valid_steer = self._ema_steer
             self._last_valid_heading_error = lane.heading_error
 
-            # 3. Asymmetric Corner Speed Profile ("Slow In, Fast Out" / Mid-Corner Exit Boost)
+            # 2. Proactive Corner Speed Profile ("Slow In, Fast Out")
             delta_kappa = lane.curvature - self._prev_curvature
             self._prev_curvature = lane.curvature
 
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
-            lat_rate = abs(self._ema_deriv)
             base_severity = (
                 lane.curvature * self.curvature_speed_gain
                 + 0.85 * abs(lane.lateral_error)
+                + 0.70 * abs(lane.heading_error)
                 + 0.45 * abs(self._ema_steer)
-                + 0.12 * min(1.0, lat_rate)
             )
             if delta_kappa > 0.008:
                 # Corner entry: curvature increasing -> decelerate proactively

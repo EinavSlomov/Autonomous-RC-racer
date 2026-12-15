@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous RC Racer — Telemetry &amp; Control Cockpit</title>
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <div class="studio-shell">
@@ -24,11 +24,6 @@
         <div id="drive-mode-switcher" class="mode-switcher" role="group" aria-label="Drive Mode">
           <button class="drive-btn active" data-drive="autonomous">&#129302; AI</button>
           <button class="drive-btn" data-drive="manual">&#127918; Manual</button>
-        </div>
-
-        <div id="pilot-switcher" class="mode-switcher hidden" role="group" aria-label="AI Pilot">
-          <button class="pilot-btn active" data-pilot="classic">&#129302; Autonomous AI (Default)</button>
-          <button class="pilot-btn" data-pilot="rl">&#129504; RL (Optional)</button>
         </div>
       </div>
 
@@ -137,19 +132,12 @@
             <img id="minimap-stream" src="/api/stream/minimap.mjpg" alt="Simulator Mini-Map" />
           </div>
           <div class="sim-controls">
-            <div class="field-row" id="layout-field">
-              <label for="select-layout">Track Layout</label>
+            <div class="field-row" id="layout-field" style="grid-column: span 2;">
+              <label for="select-layout">Track Layout (Unified Stanley AI)</label>
               <select id="select-layout">
                 <option value="official_mat">Official Mat</option>
                 <option value="hairpins">Sharp Hairpins</option>
                 <option value="chicane">S-Chicane</option>
-              </select>
-            </div>
-            <div class="field-row">
-              <label for="select-pilot">Sim Algorithm</label>
-              <select id="select-pilot">
-                <option value="classic">Autonomous AI (Default — Same as Car)</option>
-                <option value="rl">RL-PPO (Optional Ex4)</option>
               </select>
             </div>
           </div>
@@ -191,9 +179,9 @@
             <div class="slider-group">
               <div class="slider-header">
                 <label for="slider-steer">&#8617;&#65039; Turn Sharpness</label>
-                <span id="label-steer" class="mono-val">1.30x</span>
+                <span id="label-steer" class="mono-val">1.20x</span>
               </div>
-              <input id="slider-steer" type="range" min="0.5" max="2.5" step="0.05" value="1.30" />
+              <input id="slider-steer" type="range" min="0.5" max="2.5" step="0.05" value="1.20" />
             </div>
 
             <div class="slider-group">
@@ -238,6 +226,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>
