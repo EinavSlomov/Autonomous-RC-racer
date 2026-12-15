@@ -135,7 +135,9 @@ class LaneTracker:
         self._seen_colored_roadbed: bool = False
         self._morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         self._vert_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 27))
-        self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3))
+        # Isotropic 19x19 elliptical top-hat isolates thin marker lines at ALL angles (0..180 deg)
+        # while still rejecting large dark shadows/furniture (fixes horizontal curve erasure!)
+        self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
         self._poster_dilate_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (21, 15))
         self._road_open_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
         self._clahe = cv2.createCLAHE(
@@ -579,12 +581,12 @@ class LaneTracker:
         assert poly is not None
         a, b, c = float(poly[0]), float(poly[1]), float(poly[2])
 
-        # Evaluate lateral error blending lookahead (25%) and mid-frame (55%) for stable straights & clean corners
-        y_far = self.BEV_H * 0.25
-        y_mid = self.BEV_H * 0.55
+        # Latency-compensated lookahead: 70% far (18% BEV) + 30% mid (45% BEV) cancels ~170ms camera lag
+        y_far = self.BEV_H * 0.18
+        y_mid = self.BEV_H * 0.45
         x_far = a * (y_far ** 2) + b * y_far + c
         x_mid = a * (y_mid ** 2) + b * y_mid + c
-        x_eval = 0.55 * x_far + 0.45 * x_mid
+        x_eval = 0.70 * x_far + 0.30 * x_mid
         lateral_error = float(np.clip((x_eval - self.BEV_W * 0.5) / (self.BEV_W * 0.5), -1.0, 1.0))
 
         # Heading error at far lookahead: dx/dy (negative because y increases downward in image)

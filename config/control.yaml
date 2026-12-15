@@ -76,7 +76,7 @@ control:
   steering_deadzone: 0.015
   steering_slew_rate_per_sec: 20.0
   curvature_speed_gain: 1.25
-  apex_bias_ratio: 0.08
+  apex_bias_ratio: 0.0
   apex_curvature_threshold: 0.18
   apex_hairpin_curvature_cutoff: 0.45
   entry_decel_gain: 0.55

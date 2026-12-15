@@ -215,8 +215,6 @@ class HybridController:
             self._recovery_elapsed_s = 0.0
             self.loop_stall_detected = False
 
-            # 1. Pure Pursuit geometric steering component with Dynamic Apex Racing-Line Offset
-            speed_frac = self._ema_speed_pct / 100.0
             # 1. Unified Latency-Compensated Stanley + Curvature Feedforward Controller
             # Compensates ~170ms camera transport lag via lookahead heading + curvature feedforward
             speed_frac = float(np.clip(self._ema_speed_pct / max(1.0, self.max_speed_cap_pct), 0.25, 1.0))
