@@ -489,10 +489,27 @@ class LaneTracker:
         """Process one BGR frame and return lane tracking metrics and trajectory points."""
         t0 = cv2.getTickCount()
         height, width = frame.shape[:2]
-        m_fwd, m_inv, roi_top_y = self._get_bev_matrices(width, height)
+        roi_top_y = int(round(height * (1.0 - self.roi_bottom_ratio)))
+        roi_raw = frame[roi_top_y:height, :]
+        roi_h_raw = roi_raw.shape[0]
 
-        # FR-VIS-01: Strictly crop bottom 52% ROI, then Grayscale + CLAHE + Trapezoidal Mask
-        roi = frame[roi_top_y:height, :]
+        # 2x downscale wide ROIs before CIELAB/CLAHE/BEV for ~3x faster vision latency
+        if width > 480 and roi_h_raw >= 48:
+            proc_w = width // 2
+            proc_h = height // 2
+            m_fwd, m_inv, proc_top_y = self._get_bev_matrices(proc_w, proc_h)
+            proc_roi_h = proc_h - proc_top_y
+            roi = cv2.resize(roi_raw, (proc_w, proc_roi_h), interpolation=cv2.INTER_AREA)
+            scale_x = width / float(proc_w)
+            scale_y = roi_h_raw / float(proc_roi_h)
+        else:
+            proc_w = width
+            m_fwd, m_inv, _ = self._get_bev_matrices(width, height)
+            roi = roi_raw
+            scale_x = 1.0
+            scale_y = 1.0
+
+        # FR-VIS-01: Strictly crop bottom ROI, then Grayscale + CLAHE + Trapezoidal Mask
         roi_h = roi.shape[0]
         roi_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         # Keep valid ROI pixels >= 1 so pitch-black lines on light poster board are not masked as 0
@@ -501,7 +518,7 @@ class LaneTracker:
             self._last_curvature > 0.45
             or abs(self._last_heading_error) > 0.35
         )
-        trap_mask = self._get_trapezoid_mask(width, roi_h, wide_hairpin=wide_hairpin)
+        trap_mask = self._get_trapezoid_mask(proc_w, roi_h, wide_hairpin=wide_hairpin)
         roi_masked = cv2.bitwise_and(roi_clahe, trap_mask)
 
         bev_gray = cv2.warpPerspective(roi_masked, m_fwd, (self.BEV_W, self.BEV_H))
@@ -584,6 +601,9 @@ class LaneTracker:
         sample_xs = np.clip(a * (sample_ys ** 2) + b * sample_ys + c, 0.0, float(self.BEV_W - 1))
         bev_pts = np.stack([sample_xs, sample_ys], axis=1).reshape(-1, 1, 2).astype(np.float32)
         roi_pts = cv2.perspectiveTransform(bev_pts, m_inv).reshape(-1, 2)
+        if scale_x != 1.0 or scale_y != 1.0:
+            roi_pts[:, 0] *= scale_x
+            roi_pts[:, 1] *= scale_y
 
         centerline_points = [
             (int(np.clip(round(px), 0, width - 1)), int(np.clip(round(py + roi_top_y), roi_top_y, height - 1)))

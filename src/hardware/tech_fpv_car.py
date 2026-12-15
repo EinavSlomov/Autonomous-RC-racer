@@ -10,6 +10,7 @@ Protocol reverse-engineered in naomital/my-car-control (beginner_car_control.py)
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import socket
 import threading
 import time
@@ -144,8 +145,15 @@ class TechFPVCarDriver(VehicleInterface):
             self._stop_event.wait(self.heartbeat_interval)
 
     def _rtsp_loop(self) -> None:
+        os.environ.setdefault(
+            "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+            "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|max_delay;0",
+        )
         while not self._stop_event.is_set():
-            cap = cv2.VideoCapture(self.rtsp_url)
+            cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(self.rtsp_url)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             if not cap.isOpened():
                 self.rtsp_connected = False
@@ -159,9 +167,8 @@ class TechFPVCarDriver(VehicleInterface):
                 if not ok or frame is None:
                     self.rtsp_connected = False
                     break
-                resized = cv2.resize(frame, (848, 478)) if frame.shape[:2] != (478, 848) else frame
                 with self._lock:
-                    self._latest_frame = resized
+                    self._latest_frame = frame
                 self.rtsp_connected = True
             cap.release()
             if not self._stop_event.is_set():
@@ -206,7 +213,10 @@ class TechFPVCarDriver(VehicleInterface):
         """Return latest live RTSP frame, or a clean standby placeholder if disconnected."""
         with self._lock:
             if self._latest_frame is not None and self.rtsp_connected:
-                return self._latest_frame.copy()
+                frame = self._latest_frame
+                if frame.shape[:2] != (478, 848):
+                    return cv2.resize(frame, (848, 478), interpolation=cv2.INTER_LINEAR)
+                return frame.copy()
 
         placeholder = np.zeros((478, 848, 3), dtype=np.uint8)
         placeholder[:, :] = (242, 247, 250)  # warm cream BGR

@@ -264,7 +264,7 @@ class RacingPipeline:
         return [f.name for f in files]
 
     @staticmethod
-    def _encode_jpeg(frame: np.ndarray, quality: int = 82) -> bytes:
+    def _encode_jpeg(frame: np.ndarray, quality: int = 68) -> bytes:
         ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         return buf.tobytes() if ok else b""
 
