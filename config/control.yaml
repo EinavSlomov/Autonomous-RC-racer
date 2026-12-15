@@ -6,13 +6,13 @@ control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
 car_throttle_max_delta: 75
 hardware_calibration:
-  steering_trim_pct: -15.0
+  steering_trim_pct: -12.0
   speed_scale: 1.0
-  auto_trim_enabled: true
+  auto_trim_enabled: false
 vision:
   roi_bottom_ratio: 0.45
-  trapezoid_top_width_ratio: 0.4
-  trapezoid_bottom_width_ratio: 0.58
+  trapezoid_top_width_ratio: 0.48
+  trapezoid_bottom_width_ratio: 0.72
   polarity_mode: auto
   clahe_clip_limit: 2.5
   clahe_tile_grid_size: 8

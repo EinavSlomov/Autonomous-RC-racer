@@ -255,10 +255,15 @@ class HybridController:
                 + self.kd * derivative
             )
 
-            raw_steer = (0.55 * pp_steer + 0.65 * pid_steer) * self.steering_gain
-            if lane.curvature > 0.20:
-                # Curvature feedforward boosts turn-in authority on sharp S-curves and hairpins
-                raw_steer += math.copysign(min(0.45, lane.curvature * 0.45), lane.heading_error)
+            base_steer = 0.55 * pp_steer + 0.65 * pid_steer
+            # Progressive dual-regime steering: gentle on true straightaways so Turn Sharpness never causes early drift,
+            # strong authority + curvature feedforward as soon as error or curvature indicates a turn
+            if abs(base_steer) < 0.12 and lane.curvature < 0.12:
+                raw_steer = base_steer * 0.75
+            else:
+                raw_steer = base_steer * self.steering_gain
+                if lane.curvature > 0.18:
+                    raw_steer += math.copysign(min(0.45, lane.curvature * 0.45), lane.heading_error)
             # Apply gentle deadband + mild expo in Autonomous AI so tight hairpins retain full authority
             ai_expo = min(0.20, self.steering_expo * 0.35)
             expo_steer = apply_steering_expo(raw_steer, expo=ai_expo, deadzone=self.steering_deadzone)

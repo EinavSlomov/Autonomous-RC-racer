@@ -351,7 +351,8 @@ class LaneTracker:
                 ends = np.where(diffs == -1)[0]
                 max_run = int(np.max(ends - starts)) if len(starts) > 0 else 0
                 if max_run > int(self.BEV_H * 0.30):
-                    score += 45.0
+                    # Decisively reject continuous solid borders whenever dashed centerline exists
+                    score += 220.0
 
             if bev_gray is not None and len(comp_ys) > 0:
                 mid_pos = len(comp_ys) // 2
@@ -411,11 +412,25 @@ class LaneTracker:
             pts_x = xs_w.astype(np.float32)
             pixel_score = min(1.0, len(xs_w) / 900.0)
             y_span = float(np.max(pts_y) - np.min(pts_y))
-            deg = 2 if y_span >= self.BEV_H * 0.25 else 1
-            coeffs = np.polyfit(pts_y, pts_x, deg)
-            if deg == 1:
-                prev_a = float(self._ema_poly[0]) * 0.7 if self._ema_poly is not None else 0.0
-                coeffs = np.array([prev_a, coeffs[0], coeffs[1]], dtype=np.float64)
+            std_y = float(np.std(pts_y))
+            std_x = float(np.std(pts_x))
+            if std_x > 1.2 * max(1.0, std_y):
+                # Sharp nearly-horizontal curve: fit stable linear direction from nearest to furthest pixels
+                top_mask = pts_y <= np.percentile(pts_y, 35)
+                bot_mask = pts_y >= np.percentile(pts_y, 65)
+                x_top = float(np.mean(pts_x[top_mask]))
+                y_top = float(np.mean(pts_y[top_mask]))
+                x_bot = float(np.mean(pts_x[bot_mask]))
+                y_bot = float(np.mean(pts_y[bot_mask]))
+                dy = max(8.0, y_bot - y_top)
+                slope = float(np.clip((x_bot - x_top) / dy, -1.6, 1.6))
+                intercept = x_bot - slope * y_bot
+                coeffs = np.array([0.0, slope, intercept], dtype=np.float64)
+            else:
+                deg = 2 if (y_span >= self.BEV_H * 0.35 and std_y >= 0.70 * std_x) else 1
+                coeffs = np.polyfit(pts_y, pts_x, deg)
+                if deg == 1:
+                    coeffs = np.array([0.0, coeffs[0], coeffs[1]], dtype=np.float64)
             return coeffs, max(0.35, pixel_score), used_curb_fallback
 
         # Fallback: estimate centerline from red/white curb boundaries
@@ -506,7 +521,7 @@ class LaneTracker:
             self._missed_frames = 0
             # Clamp polynomial coefficients to prevent wild extrapolation
             a, b, c = float(raw_poly[0]), float(raw_poly[1]), float(raw_poly[2])
-            a = float(np.clip(a, -0.008, 0.008))
+            a = float(np.clip(a, -0.004, 0.004))
             b = float(np.clip(b, -1.8, 1.8))
             clamped = np.array([a, b, c], dtype=np.float64)
 
@@ -540,12 +555,12 @@ class LaneTracker:
         assert poly is not None
         a, b, c = float(poly[0]), float(poly[1]), float(poly[2])
 
-        # Evaluate lateral error blending far lookahead (16%) and mid-frame (42%) for early corner entry
-        y_far = self.BEV_H * 0.16
-        y_mid = self.BEV_H * 0.42
+        # Evaluate lateral error blending lookahead (25%) and mid-frame (55%) for stable straights & clean corners
+        y_far = self.BEV_H * 0.25
+        y_mid = self.BEV_H * 0.55
         x_far = a * (y_far ** 2) + b * y_far + c
         x_mid = a * (y_mid ** 2) + b * y_mid + c
-        x_eval = 0.75 * x_far + 0.25 * x_mid
+        x_eval = 0.55 * x_far + 0.45 * x_mid
         lateral_error = float(np.clip((x_eval - self.BEV_W * 0.5) / (self.BEV_W * 0.5), -1.0, 1.0))
 
         # Heading error at far lookahead: dx/dy (negative because y increases downward in image)
