@@ -129,6 +129,7 @@ class LaneTracker:
         self._active_bot_ratio: float = self.trapezoid_bottom_width_ratio
         self._last_raw_mask: np.ndarray | None = None
         self._jump_reject_streak: int = 0
+        self._outlier_streak: int = 0
         self._missed_frames: int = 0
         self._total_frames: int = 0
         self._detected_frames: int = 0
@@ -149,6 +150,7 @@ class LaneTracker:
         """Reset temporal EMA smoothing state and cumulative lane lock stats."""
         self._ema_poly = None
         self._jump_reject_streak = 0
+        self._outlier_streak = 0
         self._missed_frames = 0
         self._total_frames = 0
         self._detected_frames = 0
@@ -507,7 +509,7 @@ class LaneTracker:
                 intercept = x_bot - slope * y_bot
                 coeffs = np.array([0.0, slope, intercept], dtype=np.float64)
             else:
-                deg = 2 if (y_span >= self.BEV_H * 0.35 and std_y >= 0.70 * std_x) else 1
+                deg = 2 if (y_span >= self.BEV_H * 0.55 and len(xs_w) >= 120 and std_y >= 0.75 * std_x) else 1
                 coeffs = np.polyfit(pts_y, pts_x, deg)
                 if deg == 1:
                     coeffs = np.array([0.0, coeffs[0], coeffs[1]], dtype=np.float64)
@@ -616,18 +618,28 @@ class LaneTracker:
             self._detected_frames += 1
         if detected and raw_poly is not None:
             self._missed_frames = 0
-            # Clamp polynomial coefficients to prevent wild extrapolation
+            # Clamp polynomial coefficients to physically realistic curvature (prevents wild extrapolation)
             a, b, c = float(raw_poly[0]), float(raw_poly[1]), float(raw_poly[2])
-            a = float(np.clip(a, -0.004, 0.004))
-            b = float(np.clip(b, -1.8, 1.8))
+            a = float(np.clip(a, -0.0018, 0.0018))
+            b = float(np.clip(b, -1.6, 1.6))
             clamped = np.array([a, b, c], dtype=np.float64)
 
             if self._ema_poly is None:
                 self._ema_poly = clamped
+                self._outlier_streak = 0
             else:
-                self._ema_poly = (
-                    self.ema_alpha * clamped + (1.0 - self.ema_alpha) * self._ema_poly
-                )
+                # Temporal outlier sanity gate: reject 1-2 frame glitches that teleport the yellow line
+                ym = self.BEV_H * 0.45
+                x_new = a * (ym ** 2) + b * ym + c
+                pa, pb, pc = float(self._ema_poly[0]), float(self._ema_poly[1]), float(self._ema_poly[2])
+                x_old = pa * (ym ** 2) + pb * ym + pc
+                if (abs(x_new - x_old) > 55.0 or abs(b - pb) > 0.75) and self._outlier_streak < 3:
+                    self._outlier_streak += 1
+                else:
+                    self._outlier_streak = 0
+                    self._ema_poly = (
+                        self.ema_alpha * clamped + (1.0 - self.ema_alpha) * self._ema_poly
+                    )
         else:
             self._missed_frames += 1
             if self._missed_frames >= 3:

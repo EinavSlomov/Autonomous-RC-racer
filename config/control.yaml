@@ -43,7 +43,7 @@ vision:
   - 180
   - 255
   - 255
-  centerline_ema_alpha: 0.85
+  centerline_ema_alpha: 0.45
   min_lane_pixels: 45
   overlay_path_color:
   - 0
