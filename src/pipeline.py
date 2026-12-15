@@ -606,7 +606,7 @@ class RacingPipeline:
                     inf_ms = self.rl_pilot.last_stats.inference_ms
                 else:
                     cmd = self.controller.compute(lane, dt=step_dt)
-                    pilot_label = "Classic Baseline"
+                    pilot_label = "Autonomous AI"
                     inf_ms = 0.0
 
             self._driver.send_command(cmd.wheel_pct, cmd.speed_pct)
@@ -772,7 +772,7 @@ class RacingPipeline:
             data["pilot_label"] = (
                 f"RL-PPO ({self.rl_pilot.last_stats.backend})"
                 if self._pilot_mode == "rl"
-                else "Classic Baseline"
+                else "Autonomous AI"
             )
             data["inference_ms"] = self.rl_pilot.last_stats.inference_ms
             data["available_videos"] = self.list_sample_videos()

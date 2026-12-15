@@ -16,6 +16,7 @@ from src.pipeline import RacingPipeline
 
 WEB_DIR = Path("web")
 pipeline = RacingPipeline()
+pipeline.set_mode("live")
 
 
 @asynccontextmanager

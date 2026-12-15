@@ -312,12 +312,26 @@ class LaneTracker:
             return corridor
 
         min_spine_area = 40
-        asphalt_candidates: list[tuple[int, float]] = []
-        fallback_candidates: list[tuple[int, float]] = []
+        dashed_asphalt: list[tuple[int, float]] = []
+        dashed_fallback: list[tuple[int, float]] = []
+        solid_asphalt: list[tuple[int, float]] = []
+        solid_fallback: list[tuple[int, float]] = []
         has_prev = self._ema_poly is not None and self._jump_reject_streak < 6
         if has_prev:
             assert self._ema_poly is not None
             a, b, c = float(self._ema_poly[0]), float(self._ema_poly[1]), float(self._ema_poly[2])
+
+        solid_raw_mask: np.ndarray | None = None
+        if self._last_raw_mask is not None:
+            r_num, r_labels, r_stats, _ = cv2.connectedComponentsWithStats(self._last_raw_mask, connectivity=8)
+            if r_num > 1:
+                solid_lut = np.zeros(r_num, dtype=bool)
+                for rl in range(1, r_num):
+                    r_area = int(r_stats[rl, cv2.CC_STAT_AREA])
+                    r_h = int(r_stats[rl, cv2.CC_STAT_HEIGHT])
+                    if r_area > 220 or r_h > 52:
+                        solid_lut[rl] = True
+                solid_raw_mask = solid_lut[r_labels]
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
@@ -326,7 +340,15 @@ class LaneTracker:
             cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
             ref_x = (a * (cy ** 2) + b * cy + c) if has_prev else (self.BEV_W * 0.5)
             dist = abs(cx - ref_x)
-            if has_prev and dist > self.max_lateral_jump_px:
+
+            comp_ys, comp_xs = np.where(labels == lbl)
+            is_solid = False
+            if solid_raw_mask is not None and len(comp_ys) > 0:
+                if float(np.mean(solid_raw_mask[comp_ys, comp_xs])) >= 0.35:
+                    is_solid = True
+
+            # Allow dashed candidates to break free from a stale/solid lock; enforce jump limit only within same class
+            if has_prev and dist > self.max_lateral_jump_px and is_solid:
                 continue
 
             center_dist = abs(cx - self.BEV_W * 0.5)
@@ -334,26 +356,11 @@ class LaneTracker:
             score = 0.70 * center_dist + 0.30 * dist
             if center_dist > self.BEV_W * 0.24:
                 score += 40.0
+            if has_prev and dist > self.max_lateral_jump_px:
+                score += 65.0
 
             # Prefer components flanked by road surface on BOTH sides (rejects outer borders & side cabinets)
-            # Sample actual component pixels so dashed-line gaps never distort the peak or y-row
             is_asphalt_flanked = True
-            comp_ys, comp_xs = np.where(labels == lbl)
-            if self._last_raw_mask is not None and len(comp_ys) > 0:
-                # Penalize long solid border lines (> 45% BEV height continuous run) so dashed centerline wins
-                y_min, y_max = int(comp_ys.min()), int(comp_ys.max())
-                x_min, x_max = int(comp_xs.min()), int(comp_xs.max())
-                raw_sub = self._last_raw_mask[y_min : y_max + 1, x_min : x_max + 1]
-                row_has = (np.max(raw_sub, axis=1) > 0).astype(np.uint8)
-                padded = np.concatenate(([0], row_has, [0]))
-                diffs = np.diff(padded)
-                starts = np.where(diffs == 1)[0]
-                ends = np.where(diffs == -1)[0]
-                max_run = int(np.max(ends - starts)) if len(starts) > 0 else 0
-                if max_run > int(self.BEV_H * 0.30):
-                    # Decisively reject continuous solid borders whenever dashed centerline exists
-                    score += 220.0
-
             if bev_gray is not None and len(comp_ys) > 0:
                 mid_pos = len(comp_ys) // 2
                 iy = int(comp_ys[mid_pos])
@@ -365,12 +372,12 @@ class LaneTracker:
                 if max(int(bev_gray[iy, lx]), int(bev_gray[iy, rx])) > flank_cap:
                     is_asphalt_flanked = False
 
-            if is_asphalt_flanked:
-                asphalt_candidates.append((lbl, score))
+            if is_solid:
+                (solid_asphalt if is_asphalt_flanked else solid_fallback).append((lbl, score))
             else:
-                fallback_candidates.append((lbl, score))
+                (dashed_asphalt if is_asphalt_flanked else dashed_fallback).append((lbl, score))
 
-        pool = asphalt_candidates if asphalt_candidates else fallback_candidates
+        pool = dashed_asphalt or dashed_fallback or solid_asphalt or solid_fallback
         if not pool:
             if has_prev:
                 self._jump_reject_streak += 1

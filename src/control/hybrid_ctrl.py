@@ -113,6 +113,7 @@ class HybridController:
         # Internal state
         self._integral: float = 0.0
         self._prev_error: float = 0.0
+        self._ema_deriv: float = 0.0
         self._prev_curvature: float = 0.0
         self._ema_steer: float = 0.0
         self._ema_speed_pct: float = 0.0
@@ -130,6 +131,7 @@ class HybridController:
         """Reset PID, EMA, and lost-line recovery memory."""
         self._integral = 0.0
         self._prev_error = 0.0
+        self._ema_deriv = 0.0
         self._prev_curvature = 0.0
         self._ema_steer = 0.0
         self._ema_speed_pct = 0.0
@@ -246,13 +248,15 @@ class HybridController:
             self._integral = float(
                 np.clip(self._integral + combined_error * dt_safe, -self.integral_limit, self.integral_limit)
             )
-            derivative = (combined_error - self._prev_error) / dt_safe
+            raw_deriv = (combined_error - self._prev_error) / dt_safe
             self._prev_error = combined_error
+            self._ema_deriv = 0.35 * raw_deriv + 0.65 * self._ema_deriv
+            d_term = float(np.clip(self.kd * self._ema_deriv, -0.25, 0.25))
 
             pid_steer = (
                 self.kp * combined_error
                 + self.ki * self._integral
-                + self.kd * derivative
+                + d_term
             )
 
             base_steer = 0.55 * pp_steer + 0.65 * pid_steer
@@ -296,7 +300,7 @@ class HybridController:
             self._prev_curvature = lane.curvature
 
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
-            lat_rate = abs(derivative)
+            lat_rate = abs(self._ema_deriv)
             base_severity = (
                 lane.curvature * self.curvature_speed_gain
                 + 0.85 * abs(lane.lateral_error)
