@@ -618,17 +618,18 @@ class RacingPipeline:
                 elif (
                     self._mode == "live"
                     and isinstance(self._driver, TechFPVCarDriver)
-                    and self._driver.get_latest_frame_age_ms() > 150.0
+                    and self._driver.get_latest_frame_age_ms() > 300.0
                 ):
+                    # Stale RTSP frame guard (>300 ms): STOP safely instead of driving blindly on a frozen frame
                     cmd = ControlCommand(
-                        wheel_pct=self._driver.last_wheel_pct,
-                        speed_pct=self.controller.min_speed_pct,
+                        wheel_pct=50.0,
+                        speed_pct=0.0,
                         steering_norm=0.0,
-                        throttle_norm=self.controller.min_speed_pct / 100.0,
+                        throttle_norm=0.0,
                         recovering=True,
                         emergency_stopped=False,
                     )
-                    pilot_label = "Autonomous AI (Stale Guard)"
+                    pilot_label = "Autonomous AI (Stale Stop)"
                     inf_ms = 0.0
                 elif self._pilot_mode == "rl":
                     cmd = self.rl_pilot.predict(frame, dt=step_dt)

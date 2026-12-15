@@ -177,6 +177,7 @@ class TechFPVCarDriver(VehicleInterface):
         yuv_bytes = frame_w * frame_h * 3 // 2
         yuv_buf = bytearray(yuv_bytes)
 
+        ffmpeg_fails = 0
         while not self._stop_event.is_set():
             # Fast 250ms TCP port-554 reachability check so offline mode switches never stall 30s on FFmpeg
             try:
@@ -187,7 +188,7 @@ class TechFPVCarDriver(VehicleInterface):
                 self._stop_event.wait(0.8)
                 continue
 
-            if ffmpeg_exe:
+            if ffmpeg_exe and ffmpeg_fails < 2:
                 cmd = [
                     ffmpeg_exe,
                     "-hide_banner",
@@ -199,10 +200,12 @@ class TechFPVCarDriver(VehicleInterface):
                     "nobuffer",
                     "-flags",
                     "low_delay",
-                    "-probesize",
-                    "32",
-                    "-analyzeduration",
+                    "-max_delay",
                     "0",
+                    "-probesize",
+                    "32768",
+                    "-analyzeduration",
+                    "200000",
                     "-i",
                     self.rtsp_url,
                     "-an",
@@ -225,11 +228,14 @@ class TechFPVCarDriver(VehicleInterface):
                 )
                 self._ffmpeg_proc = proc
                 assert proc.stdout is not None
+                got_any = False
                 try:
                     while not self._stop_event.is_set():
                         if not self._read_exact(proc.stdout, yuv_buf):
                             self.rtsp_connected = False
                             break
+                        got_any = True
+                        ffmpeg_fails = 0
                         yuv = np.frombuffer(yuv_buf, dtype=np.uint8).reshape((frame_h * 3 // 2, frame_w))
                         bgr = cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_I420)
                         with self._lock:
@@ -238,6 +244,8 @@ class TechFPVCarDriver(VehicleInterface):
                         self.rtsp_connected = True
                 finally:
                     self._ffmpeg_proc = None
+                    if not got_any:
+                        ffmpeg_fails += 1
                     try:
                         proc.kill()
                         proc.wait(timeout=0.2)

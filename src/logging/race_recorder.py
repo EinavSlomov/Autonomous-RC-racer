@@ -122,6 +122,8 @@ class RaceRecorder:
 
         self._write_queue.put((original_frame.copy(), overlay_frame.copy()))
         self._csv_writer.writerow([f"{t:.4f}", self.frame_count, f"{wheel_clamped:.2f}", f"{speed_clamped:.2f}"])
+        if self._csv_file is not None:
+            self._csv_file.flush()
         self.frame_count += 1
         self._vision_times_ms.append(float(vision_ms))
         if inference_ms > 0.0:
