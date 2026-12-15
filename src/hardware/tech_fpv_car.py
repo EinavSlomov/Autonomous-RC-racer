@@ -195,7 +195,7 @@ class TechFPVCarDriver(VehicleInterface):
                     "-loglevel",
                     "error",
                     "-rtsp_transport",
-                    "udp",
+                    "tcp",
                     "-fflags",
                     "nobuffer",
                     "-flags",
@@ -252,10 +252,7 @@ class TechFPVCarDriver(VehicleInterface):
                     except Exception:
                         pass
             else:
-                os.environ.setdefault(
-                    "OPENCV_FFMPEG_CAPTURE_OPTIONS",
-                    "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|max_delay;0",
-                )
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay"
                 cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
                 if not cap.isOpened():
                     cap.release()
