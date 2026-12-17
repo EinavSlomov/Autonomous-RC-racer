@@ -26,12 +26,12 @@ fi
 # shellcheck disable=SC1091
 source venv/bin/activate
 
-if ! python -c "import fastapi, uvicorn, cv2, numpy, yaml, pytest" >/dev/null 2>&1; then
-    echo "[2/3] Installing dependencies from requirements.txt..."
+if ! python -c "import av, cv2, fastapi, httpx, numpy, pytest, uvicorn, yaml" >/dev/null 2>&1; then
+    echo "[2/3] Installing missing dependencies from requirements.txt..."
     python -m pip install --upgrade pip
     python -m pip install -r requirements.txt
 else
-    echo "[2/3] Dependencies already installed."
+    echo "[2/3] Dependencies verified (offline-ready)."
 fi
 
 URL="http://localhost:8000"
@@ -50,10 +50,5 @@ echo
     fi
 ) &
 
-if [ -n "${AI_SERVER_URL:-}" ]; then
-    python -m uvicorn src.ai_server.server:app --host 127.0.0.1 --port 8001 &
-    AI_PID=$!
-    trap 'kill $AI_PID 2>/dev/null || true' EXIT
-fi
-
-exec python -m uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src --reload-dir config --reload-dir web
+# Never use --reload here: saving calibration to config/control.yaml would restart mid-race
+exec python -m uvicorn src.main:app --host 0.0.0.0 --port 8000

@@ -42,6 +42,8 @@ def test_e2e_simulated_lap_and_lockstep_logging(tmp_path: Path) -> None:
                 break
 
         assert completed_lap, "Vehicle did not complete a full simulated lap within 1800 frames"
+        assert pipe.simulator.respawn_count == 0, f"Unexpected respawns: {pipe.simulator.respawn_count}"
+        assert pipe.simulator.curb_violation_count == 0, f"Unexpected curb hits: {pipe.simulator.curb_violation_count}"
 
         expected_frames = pipe.recorder.frame_count
         assert expected_frames > 100

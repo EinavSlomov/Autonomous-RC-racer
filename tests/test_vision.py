@@ -266,3 +266,70 @@ def test_any_color_poster_board_with_shadows_cielab() -> None:
         assert res.detected is True
         assert res.polarity == "dark_on_light"
         assert abs(res.lateral_error) < 0.15
+
+
+def test_dark_on_light_curb_fallback_and_purple_led_immunity() -> None:
+    """When center dashes vanish on a poster board (even with bottom-10% purple LED glow), black borders still guide the car."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    frame = np.full((h, w, 3), (200, 192, 232), dtype=np.uint8)
+    # Two solid black borders, ZERO center dashes!
+    cv2.line(frame, (int(w * 0.30), roi_top + 6), (int(w * 0.18), h - 6), (18, 18, 22), 14)
+    cv2.line(frame, (int(w * 0.70), roi_top + 6), (int(w * 0.82), h - 6), (18, 18, 22), 14)
+    # Add S13b purple LED glow across bottom 10%
+    led_h = int(h * 0.10)
+    frame[h - led_h :, :] = np.clip(frame[h - led_h :, :].astype(np.int16) + np.array([45, -15, 35]), 0, 255).astype(np.uint8)
+
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.detected is True
+    assert res.used_curb_fallback is True
+    assert res.curbs_detected_count == 2
+    assert abs(res.lateral_error) < 0.18
+
+
+def test_thick_near_field_dash_not_classified_as_curb() -> None:
+    """Thick near-field center dashes (>210 px^2 area) must NEVER be misclassified as curbs."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    frame = np.full((h, w, 3), (235, 235, 235), dtype=np.uint8)
+    # Two outer solid black borders
+    cv2.line(frame, (int(w * 0.30), roi_top + 6), (int(w * 0.16), h - 4), (18, 18, 22), 12)
+    cv2.line(frame, (int(w * 0.70), roi_top + 6), (int(w * 0.84), h - 4), (18, 18, 22), 12)
+    # Thick near-field center dashes
+    cv2.line(frame, (w // 2, h - 55), (w // 2, h - 14), (18, 18, 22), 26)
+    cv2.line(frame, (w // 2, h - 120), (w // 2, h - 88), (18, 18, 22), 18)
+    cv2.line(frame, (w // 2, h - 175), (w // 2, h - 150), (18, 18, 22), 14)
+
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.detected is True
+    assert res.used_curb_fallback is False
+    assert res.curbs_detected_count == 2
+    assert res.left_curb_dist_m > 0.03
+    assert res.right_curb_dist_m > 0.03
+    assert abs(res.lateral_error) < 0.12
+
+
+def test_white_poster_board_polarity_stable_at_dark_floor_edge() -> None:
+    """When facing the dark room floor at a white poster-board edge, polarity must stay dark_on_light."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    tracker = LaneTracker()
+
+    # Warm-up frame on white poster board to lock dark_on_light
+    warm = np.full((h, w, 3), (235, 235, 235), dtype=np.uint8)
+    cv2.line(warm, (w // 2, roi_top + 20), (w // 2, h - 20), (20, 20, 20), 14)
+    res0 = tracker.process_frame(warm)
+    assert res0.polarity == "dark_on_light"
+
+    # Board-edge frame: upper 65% of ROI is dark gray room floor, lower 35% is white board with black edge
+    edge = np.full((h, w, 3), (62, 64, 66), dtype=np.uint8)
+    edge[int(h * 0.80) :, :] = (232, 232, 232)
+    cv2.line(edge, (int(w * 0.20), int(h * 0.84)), (int(w * 0.80), int(h * 0.94)), (18, 18, 22), 12)
+    for _ in range(5):
+        res_edge = tracker.process_frame(edge)
+        assert res_edge.polarity == "dark_on_light"
+        assert res_edge.roadbed_ratio < 0.55
+
+

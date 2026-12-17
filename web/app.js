@@ -1,4 +1,4 @@
-// Warm Daylight Racing Studio — Frontend Controller (Autonomous + Manual)
+// Warm Daylight Racing Studio — Unified Telemetry & Control Cockpit
 
 const state = {
   running: false,
@@ -15,21 +15,28 @@ const state = {
 
 const el = {
   statusDot: document.getElementById("status-dot"),
+  healthPill: document.getElementById("health-pill"),
   runBadge: document.getElementById("run-badge"),
   btnEstop: document.getElementById("btn-estop"),
   btnStartPause: document.getElementById("btn-start-pause"),
   btnReset: document.getElementById("btn-reset"),
+  btnMarkLap: document.getElementById("btn-mark-lap"),
   modeBtns: document.querySelectorAll(".mode-btn"),
   driveModeSwitcher: document.getElementById("drive-mode-switcher"),
   driveBtns: document.querySelectorAll(".drive-btn"),
-  pilotSwitcher: document.getElementById("pilot-switcher"),
-  pilotBtns: document.querySelectorAll(".pilot-btn"),
-  layoutField: document.getElementById("layout-field"),
-  videoField: document.getElementById("video-field"),
-  btnLoadVideo: document.getElementById("btn-load-video"),
+  tabBtns: document.querySelectorAll(".tab-btn"),
+  tabPanels: {
+    race: document.getElementById("tab-race"),
+    calibrate: document.getElementById("tab-calibrate"),
+    logs: document.getElementById("tab-logs"),
+  },
+  minimapCard: document.getElementById("minimap-card"),
   selectLayout: document.getElementById("select-layout"),
+  selectTheme: document.getElementById("select-theme"),
+  toggleStress: document.getElementById("toggle-stress"),
+  toggleBevPip: document.getElementById("toggle-bev-pip"),
   selectVideo: document.getElementById("select-video"),
-  selectPilot: document.getElementById("select-pilot"),
+  btnLoadVideo: document.getElementById("btn-load-video"),
   aiTunerBox: document.getElementById("ai-tuner-box"),
   aiSliders: document.getElementById("ai-sliders"),
   runSummaryBanner: document.getElementById("run-summary-banner"),
@@ -37,25 +44,30 @@ const el = {
   summaryMetricsText: document.getElementById("summary-metrics-text"),
   sliderSpeed: document.getElementById("slider-speed"),
   sliderSteer: document.getElementById("slider-steer"),
-  sliderExpo: document.getElementById("slider-expo"),
   sliderTrim: document.getElementById("slider-trim"),
+  sliderCamOffset: document.getElementById("slider-cam-offset"),
   sliderSpeedScale: document.getElementById("slider-speed-scale"),
+  sliderKick: document.getElementById("slider-kick"),
+  sliderLatency: document.getElementById("slider-latency"),
   labelSpeed: document.getElementById("label-speed"),
   labelSteer: document.getElementById("label-steer"),
-  labelExpo: document.getElementById("label-expo"),
   labelTrim: document.getElementById("label-trim"),
+  labelCamOffset: document.getElementById("label-cam-offset"),
   labelSpeedScale: document.getElementById("label-speed-scale"),
+  labelKick: document.getElementById("label-kick"),
+  labelLatency: document.getElementById("label-latency"),
   badgeCalSaved: document.getElementById("badge-cal-saved"),
   valWheel: document.getElementById("val-wheel"),
   valSpeed: document.getElementById("val-speed"),
-  valConf: document.getElementById("val-conf"),
   valErr: document.getElementById("val-err"),
+  valLatency: document.getElementById("val-latency"),
   valMs: document.getElementById("val-ms"),
-  valLap: document.getElementById("val-lap"),
   valFps: document.getElementById("val-fps"),
+  valLap: document.getElementById("val-lap"),
   valProgress: document.getElementById("val-progress"),
-  minimapCard: document.getElementById("minimap-card"),
-  steerNeedle: document.getElementById("steer-needle"),
+  valCurbHits: document.getElementById("val-curb-hits"),
+  barCurbL: document.getElementById("bar-curb-l"),
+  barCurbR: document.getElementById("bar-curb-r"),
   tunerSummary: document.getElementById("tuner-summary"),
   manualPanel: document.getElementById("manual-panel"),
   touchWheel: document.getElementById("touch-wheel"),
@@ -65,7 +77,27 @@ const el = {
   btnSteerRight: document.getElementById("btn-steer-right"),
   labelManualThrottle: document.getElementById("label-manual-throttle"),
   gearBtns: document.querySelectorAll(".gear-btn"),
+  btnManualStop: document.getElementById("btn-manual-stop"),
+  overlayCanvas: document.getElementById("overlay-canvas"),
+  btnOpenAnalytics: document.getElementById("btn-open-analytics"),
+  btnCloseAnalytics: document.getElementById("btn-close-analytics"),
+  analyticsPill: document.getElementById("analytics-pill"),
+  analyticsModal: document.getElementById("analytics-modal"),
+  modalModeBadge: document.getElementById("modal-mode-badge"),
+  modalVerdictBadge: document.getElementById("modal-verdict-badge"),
+  anSuccess: document.getElementById("an-success"),
+  anLock: document.getElementById("an-lock"),
+  anVision: document.getElementById("an-vision"),
+  anFrames: document.getElementById("an-frames"),
+  anLaps: document.getElementById("an-laps"),
+  anBest: document.getElementById("an-best"),
+  anLearningSvg: document.getElementById("an-learning-svg"),
+  anHistoryEmpty: document.getElementById("an-history-empty"),
+  anHistoryTable: document.getElementById("an-history-table"),
+  anHistoryBody: document.getElementById("an-history-body"),
 };
+
+let telemetryWs = null;
 
 async function postJson(url, body = {}) {
   const res = await fetch(url, {
@@ -81,62 +113,65 @@ async function postJson(url, body = {}) {
   return null;
 }
 
+// Sidebar 3-tab switcher
+el.tabBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    el.tabBtns.forEach((b) => b.classList.toggle("active", b.dataset.tab === target));
+    Object.entries(el.tabPanels).forEach(([k, panel]) => {
+      if (panel) panel.classList.toggle("hidden", k !== target);
+    });
+  });
+});
+
+function setCurbBar(barEl, clearance) {
+  if (!barEl) return;
+  const pct = Math.max(4, Math.min(100, Math.round(Number(clearance ?? 1) * 100)));
+  barEl.style.width = `${pct}%`;
+  barEl.style.background = pct < 25 ? "#DC2626" : pct < 50 ? "#D97706" : "#15803D";
+}
+
 function applyStatus(data) {
   state.running = Boolean(data.running);
   state.emergencyStopped = Boolean(data.emergency_stopped);
   state.mode = data.mode || "simulator";
   state.driveMode = data.drive_mode || "autonomous";
 
-  el.modeBtns.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.mode === state.mode);
-  });
-  el.driveBtns.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.drive === state.driveMode);
-  });
+  el.modeBtns.forEach((btn) => btn.classList.toggle("active", btn.dataset.mode === state.mode));
+  el.driveBtns.forEach((btn) => btn.classList.toggle("active", btn.dataset.drive === state.driveMode));
 
-  if (el.layoutField) el.layoutField.classList.toggle("hidden", state.mode !== "simulator");
   if (el.minimapCard) el.minimapCard.classList.toggle("hidden", state.mode !== "simulator");
+  if (el.btnMarkLap) el.btnMarkLap.classList.toggle("hidden", state.mode !== "live");
 
-  // Hide Manual Drive in Recorded Video mode
   const isVideoMode = state.mode === "video";
   if (el.driveModeSwitcher) el.driveModeSwitcher.classList.toggle("hidden", isVideoMode);
-  if (isVideoMode && state.driveMode !== "autonomous") {
-    state.driveMode = "autonomous";
-  }
+  if (isVideoMode && state.driveMode !== "autonomous") state.driveMode = "autonomous";
 
   const isManualActive = !isVideoMode && state.driveMode === "manual";
-  if (el.pilotSwitcher) el.pilotSwitcher.classList.toggle("hidden", isManualActive || state.mode === "live");
   el.manualPanel.classList.toggle("hidden", !isManualActive);
   document.body.classList.toggle("manual-active", isManualActive);
-
-  // Collapse AI-only tuning sliders while Manual Drive console is active (keep drawer openable for ZIP logs!)
-  if (el.aiTunerBox) el.aiTunerBox.classList.toggle("hidden", isManualActive);
   if (el.aiSliders) el.aiSliders.classList.toggle("hidden", isManualActive);
 
-  // Show Run Summary Banner when paused after recording frames
-  if (el.runSummaryBanner) {
-    const showSummary = !state.running && data.run_summary && data.run_summary.total_frames > 0;
-    el.runSummaryBanner.classList.toggle("hidden", !showSummary);
-    if (showSummary) {
-      const s = data.run_summary;
-      el.summaryVerdictBadge.textContent = s.passed ? "PASS" : "CHECK";
-      el.summaryVerdictBadge.className = s.passed ? "badge badge-sage" : "badge badge-idle";
-      el.summaryMetricsText.innerHTML =
-        `<strong>${s.total_frames}</strong> frames &middot; Vision <strong>${s.mean_vision_ms.toFixed(2)} ms</strong> &middot; Lane Lock <strong>${s.lane_lock_pct.toFixed(1)}%</strong> &middot; Laps <strong>${s.completed_laps}</strong> &middot; Off-Track <strong>${s.off_track_frames}</strong>`;
+  // Health & AC Power Pill (S13b proved battery doubles latency!)
+  if (el.healthPill) {
+    if (data.ac_power === false) {
+      el.healthPill.textContent = "BATTERY (Plug AC!)";
+      el.healthPill.className = "health-pill health-warn";
+    } else if (state.mode === "live" && data.car_status) {
+      const conn = data.car_status.rtsp_connected;
+      el.healthPill.textContent = conn ? `${Number(data.car_status.rtsp_fps || 0).toFixed(0)} FPS • AC` : "CAR STANDBY";
+      el.healthPill.className = conn ? "health-pill health-ok" : "health-pill";
+    } else {
+      el.healthPill.textContent = "AC OK";
+      el.healthPill.className = "health-pill health-ok";
     }
   }
 
-  if (data.layout && el.selectLayout.value !== data.layout) {
-    el.selectLayout.value = data.layout;
-  }
-  if (data.pilot_mode) {
-    if (el.selectPilot && el.selectPilot.value !== data.pilot_mode) {
-      el.selectPilot.value = data.pilot_mode;
-    }
-    el.pilotBtns.forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.pilot === data.pilot_mode);
-    });
-  }
+  // Sync selects & toggles
+  if (data.layout && el.selectLayout && el.selectLayout.value !== data.layout) el.selectLayout.value = data.layout;
+  if (data.surface_theme && el.selectTheme && el.selectTheme.value !== data.surface_theme) el.selectTheme.value = data.surface_theme;
+  if (el.toggleStress) el.toggleStress.checked = Boolean(data.real_car_stress);
+  if (el.toggleBevPip) el.toggleBevPip.checked = Boolean(data.show_bev_pip);
 
   if (!state.videosLoaded && Array.isArray(data.available_videos)) {
     el.selectVideo.innerHTML = "";
@@ -150,23 +185,30 @@ function applyStatus(data) {
     state.videosLoaded = true;
   }
 
+  // Status badge & dot
   el.statusDot.classList.toggle("running", state.running && !state.emergencyStopped);
   el.statusDot.classList.toggle("estop", state.emergencyStopped);
   el.btnEstop.classList.toggle("active", state.emergencyStopped);
 
   if (state.emergencyStopped) {
-    el.runBadge.textContent = "E-STOP ACTIVE";
+    el.runBadge.textContent = "E-STOP";
     el.runBadge.className = "badge badge-estop";
-    el.btnEstop.textContent = "RELEASE E-STOP";
+    el.btnEstop.textContent = "RELEASE";
     state.manualThrottleTarget = 0.0;
     state.manualThrottleNorm = 0.0;
   } else if (state.running) {
     if (state.driveMode === "manual") {
-      el.runBadge.textContent = "MANUAL DRIVE";
+      el.runBadge.textContent = "MANUAL";
       el.runBadge.className = "badge badge-sage";
+    } else if (data.recovering) {
+      el.runBadge.textContent = "RECOVERY";
+      el.runBadge.className = "badge badge-warn";
+    } else if (data.cbf_active) {
+      el.runBadge.textContent = "CBF SHIELD";
+      el.runBadge.className = "badge badge-warn";
     } else {
-      el.runBadge.textContent = data.recovering ? "RECOVERING" : "RUNNING AI";
-      el.runBadge.className = data.recovering ? "badge badge-idle" : "badge badge-sage";
+      el.runBadge.textContent = "TRACKING OK";
+      el.runBadge.className = "badge badge-sage";
     }
     el.btnEstop.textContent = "\u{1F6D1} STOP";
   } else {
@@ -181,115 +223,208 @@ function applyStatus(data) {
       ? "\u25B6 Start Manual"
       : "\u25B6 Start";
 
-  const wheel = Number(data.wheel_pct ?? 50);
-  const speed = Number(data.speed_pct ?? 0);
-  el.valWheel.textContent = `${wheel.toFixed(1)}%`;
-  el.valSpeed.textContent = `${speed.toFixed(1)}%`;
-  el.valConf.textContent = Number(data.confidence ?? 0).toFixed(2);
-  if (el.valErr) el.valErr.textContent = Number(data.lateral_error ?? 0).toFixed(2);
-  if (el.valMs) el.valMs.textContent = `${Number(data.process_time_ms ?? 0).toFixed(1)} ms`;
-  if (el.valProgress) el.valProgress.textContent = `${Math.round(Number(data.lap_progress ?? 0) * 100)}% Lap`;
-  el.valLap.textContent = String(data.lap_count ?? 0);
+  // Telemetry strip
+  el.valWheel.textContent = `${Number(data.wheel_pct ?? 50).toFixed(1)}%`;
+  el.valSpeed.textContent = `${Number(data.speed_pct ?? 0).toFixed(1)}%`;
+  setCurbBar(el.barCurbL, data.left_curb_clearance);
+  setCurbBar(el.barCurbR, data.right_curb_clearance);
+  el.valErr.textContent = Number(data.lateral_error ?? 0).toFixed(2);
+  const latMs = Number(data.est_total_latency_ms ?? 0);
+  el.valLatency.textContent = `${latMs.toFixed(0)} ms`;
+  el.valLatency.style.color = latMs > 200 ? "#DC2626" : latMs > 175 ? "#D97706" : "";
+  el.valMs.textContent = `${Number(data.process_time_ms ?? 0).toFixed(1)} ms`;
   el.valFps.textContent = Number(data.fps ?? 0).toFixed(1);
-  el.steerNeedle.style.left = `${Math.max(0, Math.min(100, wheel))}%`;
+  const elapsed = Math.min(999, Math.round(Number(data.race_elapsed_s ?? 0)));
+  el.valLap.textContent = `${data.lap_count ?? 0} · ${elapsed}s`;
+  if (el.valProgress) el.valProgress.textContent = `${Math.round(Number(data.lap_progress ?? 0) * 100)}% Lap`;
 
-  if (data.steering_trim_pct !== undefined && el.sliderTrim && document.activeElement !== el.sliderTrim) {
-    const tVal = Number(data.steering_trim_pct);
-    el.sliderTrim.value = String(Math.round(tVal));
-    el.labelTrim.textContent = `${tVal > 0 ? "+" : ""}${Math.round(tVal)}%`;
-  }
-  if (data.max_speed_cap_pct !== undefined && el.sliderSpeed && document.activeElement !== el.sliderSpeed) {
-    const spVal = Math.max(20, Math.min(45, Math.round(Number(data.max_speed_cap_pct))));
-    el.sliderSpeed.value = String(spVal);
-    el.labelSpeed.textContent = `${spVal}%`;
-  }
-  if (data.steering_gain !== undefined && el.sliderSteer && document.activeElement !== el.sliderSteer) {
-    const stVal = Number(data.steering_gain);
-    el.sliderSteer.value = String(stVal);
-    el.labelSteer.textContent = `${stVal.toFixed(2)}x`;
+  if (el.valCurbHits) {
+    const hits = Number(data.curb_violations ?? 0);
+    el.valCurbHits.textContent = `${hits} Curb Hits`;
+    el.valCurbHits.className = hits === 0 ? "badge badge-sage" : "badge badge-estop";
   }
 
-  if (data.tuner) {
-    const sp = Number(data.tuner.current_speed_multiplier ?? 1).toFixed(2);
-    const la = Number(data.tuner.current_lookahead_offset_m ?? 0).toFixed(2);
-    const sign = Number(la) >= 0 ? "+" : "";
-    el.tunerSummary.innerHTML =
-      `Adaptive Multiplier: <strong>${sp}x</strong> &middot; Lookahead: <strong>${sign}${la} m</strong> &middot; Laps Tuned: <strong>${data.tuner.total_laps_tuned ?? 0}</strong>`;
+  // Sync sliders without fighting active user drag
+  if (data.max_speed_cap_pct !== undefined && document.activeElement !== el.sliderSpeed) {
+    const v = Math.round(Number(data.max_speed_cap_pct));
+    el.sliderSpeed.value = String(v);
+    el.labelSpeed.textContent = `${v}%`;
+  }
+  if (data.steering_gain !== undefined && document.activeElement !== el.sliderSteer) {
+    const v = Number(data.steering_gain);
+    el.sliderSteer.value = String(v);
+    el.labelSteer.textContent = `${v.toFixed(2)}x`;
+  }
+  if (data.steering_trim_pct !== undefined && document.activeElement !== el.sliderTrim) {
+    const v = Number(data.steering_trim_pct);
+    el.sliderTrim.value = String(v);
+    el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+  }
+  if (data.camera_center_offset_px !== undefined && document.activeElement !== el.sliderCamOffset) {
+    const v = Number(data.camera_center_offset_px);
+    el.sliderCamOffset.value = String(v);
+    el.labelCamOffset.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)} px`;
+  }
+  if (data.speed_scale !== undefined && document.activeElement !== el.sliderSpeedScale) {
+    const v = Number(data.speed_scale);
+    el.sliderSpeedScale.value = String(v);
+    el.labelSpeedScale.textContent = `${v.toFixed(2)}x`;
+  }
+  if (data.breakaway_kick_pct !== undefined && document.activeElement !== el.sliderKick) {
+    const v = Math.round(Number(data.breakaway_kick_pct));
+    el.sliderKick.value = String(v);
+    el.labelKick.textContent = `${v}%`;
+  }
+  if (data.live_transport_latency_s !== undefined && document.activeElement !== el.sliderLatency) {
+    const ms = Math.round(Number(data.live_transport_latency_s) * 1000);
+    el.sliderLatency.value = String(ms);
+    el.labelLatency.textContent = `${ms} ms`;
+  }
+
+  if (data.tuner && el.tunerSummary) {
+    const runs = Number(data.tuner.runs_optimized ?? 0);
+    const bestScore = data.tuner.best_run_score != null ? `${Number(data.tuner.best_run_score).toFixed(1)}%` : "--";
+    el.tunerSummary.innerHTML = `<strong>${runs}</strong> runs (Best <strong>${bestScore}</strong>) &middot; ${data.tuner.last_optimization_note || "Ready"}`;
+  }
+
+  if (el.runSummaryBanner) {
+    const showSummary = !state.running && data.run_summary && data.run_summary.total_frames > 0;
+    el.runSummaryBanner.classList.toggle("hidden", !showSummary);
+    if (showSummary) {
+      const s = data.run_summary;
+      el.summaryVerdictBadge.textContent = s.passed ? "PASS" : "CHECK";
+      el.summaryVerdictBadge.className = s.passed ? "badge badge-sage" : "badge badge-warn";
+      el.summaryMetricsText.innerHTML =
+        `<strong>${s.total_frames}</strong>f &middot; Vision <strong>${s.mean_vision_ms.toFixed(1)}ms</strong> &middot; Lock <strong>${s.lane_lock_pct.toFixed(1)}%</strong> &middot; Laps <strong>${s.completed_laps}</strong> &middot; Curbs <strong>${s.curb_violation_frames ?? 0}</strong>`;
+    }
+  }
+
+  updateAnalyticsModal(data);
+}
+
+function renderLearningCurve(recent) {
+  if (!el.anLearningSvg) return;
+  if (!recent || recent.length === 0) {
+    el.anLearningSvg.innerHTML = `<text x="280" y="60" text-anchor="middle" fill="#78716C" font-size="13">Run multiple laps or sessions to plot learning progression</text>`;
+    return;
+  }
+  const w = 560, h = 110, pad = 20;
+  const pts = recent.map((r, i) => {
+    const x = recent.length === 1 ? w / 2 : pad + (i / (recent.length - 1)) * (w - 2 * pad);
+    const y = h - pad - (Math.max(0, Math.min(100, Number(r.score || 0))) / 100) * (h - 2 * pad);
+    return { x, y, score: Number(r.score || 0), run: r.run, curbs: Number(r.curb_violations || 0) };
+  });
+  const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const dots = pts
+    .map(
+      (p) =>
+        `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="${p.curbs > 0 ? "#DC2626" : "#1D4ED8"}"><title>Run #${p.run}: ${p.score.toFixed(1)}%</title></circle>`,
+    )
+    .join("");
+  el.anLearningSvg.innerHTML = `
+    <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="#E6DEC8" stroke-width="1"/>
+    <line x1="${pad}" y1="${pad}" x2="${w - pad}" y2="${pad}" stroke="#E6DEC8" stroke-dasharray="4 4" stroke-width="1"/>
+    <polyline fill="none" stroke="#1D4ED8" stroke-width="2.5" points="${poly}" />
+    ${dots}
+  `;
+}
+
+function updateAnalyticsModal(data) {
+  const s = data.run_summary;
+  const t = data.tuner || {};
+  if (el.modalModeBadge) el.modalModeBadge.textContent = state.mode.toUpperCase();
+
+  let successPct = null;
+  if (s && s.total_frames > 0) {
+    const lockPart = Math.min(100, Number(s.lane_lock_pct || 0)) * 0.60;
+    const visPart = (Number(s.mean_vision_ms || 0) <= 20 ? 100 : Math.max(0, 100 - (s.mean_vision_ms - 20) * 4)) * 0.20;
+    const offRatio = Number(s.off_track_frames || 0) / Math.max(1, Number(s.total_frames));
+    const trackPart = Math.max(0, 1 - offRatio * 5) * 100 * 0.20;
+    successPct = Math.round(Math.max(0, Math.min(100, lockPart + visPart + trackPart)));
+  } else if (t.last_run_score != null) {
+    successPct = Math.round(Number(t.last_run_score));
+  }
+
+  if (el.analyticsPill) el.analyticsPill.textContent = successPct !== null ? `${successPct}%` : "--";
+  if (el.anSuccess) el.anSuccess.textContent = successPct !== null ? `${successPct}%` : "--%";
+
+  if (s && s.total_frames > 0) {
+    if (el.modalVerdictBadge) {
+      el.modalVerdictBadge.textContent = s.passed ? "PASS" : "CHECK";
+      el.modalVerdictBadge.className = s.passed ? "badge badge-sage" : "badge badge-warn";
+    }
+    el.anLock.textContent = `${Number(s.lane_lock_pct).toFixed(1)}%`;
+    el.anVision.textContent = `${Number(s.mean_vision_ms).toFixed(1)} / ${Number(s.p95_vision_ms ?? s.mean_vision_ms).toFixed(1)} ms`;
+    el.anFrames.textContent = `${s.total_frames} (${s.sync_verified ? "1:1 OK" : "SYNC"})`;
+    el.anLaps.textContent = `${s.completed_laps} / ${s.curb_violation_frames ?? 0}`;
+  }
+  if (el.anBest) {
+    el.anBest.textContent = t.best_run_score != null ? `${Number(t.best_run_score).toFixed(1)}% (${t.runs_optimized} runs)` : "--";
+  }
+
+  const recent = Array.isArray(t.recent_runs) ? t.recent_runs : [];
+  renderLearningCurve(recent);
+  if (el.anHistoryTable && el.anHistoryBody && el.anHistoryEmpty) {
+    const hasRows = recent.length > 0;
+    el.anHistoryTable.classList.toggle("hidden", !hasRows);
+    el.anHistoryEmpty.classList.toggle("hidden", hasRows);
+    if (hasRows) {
+      el.anHistoryBody.innerHTML = recent
+        .slice()
+        .reverse()
+        .map(
+          (r) =>
+            `<tr><td>#${r.run}</td><td><strong>${Number(r.score).toFixed(1)}%</strong></td><td>${Number(r.lock_pct).toFixed(0)}%</td><td>${Number(r.mean_lat_err).toFixed(2)}</td><td>${Number(r.curb_violations ?? 0)}</td><td>${r.note || ""}</td></tr>`,
+        )
+        .join("");
+    }
   }
 }
 
-// Top bar & control actions
+// Modal controls
+el.btnOpenAnalytics.addEventListener("click", () => el.analyticsModal.classList.remove("hidden"));
+el.btnCloseAnalytics.addEventListener("click", () => el.analyticsModal.classList.add("hidden"));
+el.analyticsModal.addEventListener("click", (e) => {
+  if (e.target === el.analyticsModal) el.analyticsModal.classList.add("hidden");
+});
+
+// Topbar actions
 el.btnStartPause.addEventListener("click", () => {
-  if (!state.running && state.driveMode === "manual" && state.manualThrottleTarget === 0) {
-    setManualThrottlePct(22);
-  }
+  if (!state.running && state.driveMode === "manual" && state.manualThrottleTarget === 0) setManualThrottlePct(25);
   postJson(state.running ? "/api/pause" : "/api/start");
 });
 el.btnReset.addEventListener("click", () => postJson("/api/reset"));
-const btnTunerReset = document.getElementById("btn-tuner-reset");
-if (btnTunerReset) {
-  btnTunerReset.addEventListener("click", () => postJson("/api/tuner/reset"));
-}
-el.btnEstop.addEventListener("click", () => {
-  postJson("/api/estop", { active: !state.emergencyStopped });
-});
+el.btnEstop.addEventListener("click", () => postJson("/api/estop", { active: !state.emergencyStopped }));
+if (el.btnMarkLap) el.btnMarkLap.addEventListener("click", () => postJson("/api/lap"));
+document.getElementById("btn-tuner-reset").addEventListener("click", () => postJson("/api/tuner/reset"));
 
 el.modeBtns.forEach((btn) => {
   btn.addEventListener("click", () => {
-    postJson("/api/mode", {
-      mode: btn.dataset.mode,
-      layout: el.selectLayout.value,
-      video_name: el.selectVideo.value || null,
-    });
+    postJson("/api/mode", { mode: btn.dataset.mode, layout: el.selectLayout.value, video_name: el.selectVideo.value || null });
   });
 });
 
 el.driveBtns.forEach((btn) => {
   btn.addEventListener("click", async () => {
-    const targetDrive = btn.dataset.drive;
-    state.driveMode = targetDrive;
-    el.driveBtns.forEach((b) => b.classList.toggle("active", b.dataset.drive === targetDrive));
-    el.manualPanel.classList.toggle("hidden", targetDrive !== "manual");
-    document.body.classList.toggle("manual-active", targetDrive === "manual");
-    await postJson("/api/drive-mode", { drive_mode: targetDrive });
+    await postJson("/api/drive-mode", { drive_mode: btn.dataset.drive });
   });
 });
 
-el.selectLayout.addEventListener("change", () => {
-  postJson("/api/params", { layout: el.selectLayout.value });
-});
-if (el.btnLoadVideo) {
-  el.btnLoadVideo.addEventListener("click", () => {
-    postJson("/api/mode", {
-      mode: "video",
-      video_name: el.selectVideo.value || null,
-    });
-  });
-}
-el.selectVideo.addEventListener("change", () => {
-  postJson("/api/params", { video_name: el.selectVideo.value });
-});
-if (el.selectPilot) {
-  el.selectPilot.addEventListener("change", () => {
-    postJson("/api/params", { pilot_mode: el.selectPilot.value });
-  });
-}
-el.pilotBtns.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    postJson("/api/params", { pilot_mode: btn.dataset.pilot });
-  });
-});
+el.selectLayout.addEventListener("change", () => postJson("/api/params", { layout: el.selectLayout.value }));
+el.selectTheme.addEventListener("change", () => postJson("/api/params", { surface_theme: el.selectTheme.value }));
+el.toggleStress.addEventListener("change", () => postJson("/api/params", { real_car_stress: el.toggleStress.checked }));
+el.toggleBevPip.addEventListener("change", () => postJson("/api/params", { show_bev_pip: el.toggleBevPip.checked }));
+el.btnLoadVideo.addEventListener("click", () => postJson("/api/mode", { mode: "video", video_name: el.selectVideo.value || null }));
+el.selectVideo.addEventListener("change", () => postJson("/api/params", { video_name: el.selectVideo.value }));
 
-// Sliders (AI Cruise Speed, Turn Sharpness, Straight Alignment Trim)
+// Debounced sliders & calibration
 let paramTimer = null;
 let calBadgeTimer = null;
 function flashSavedBadge() {
   if (el.badgeCalSaved) {
     el.badgeCalSaved.classList.remove("hidden");
     clearTimeout(calBadgeTimer);
-    calBadgeTimer = setTimeout(() => {
-      el.badgeCalSaved.classList.add("hidden");
-    }, 1500);
+    calBadgeTimer = setTimeout(() => el.badgeCalSaved.classList.add("hidden"), 1500);
   }
 }
 
@@ -300,77 +435,90 @@ function sendSliders() {
       max_speed_cap_pct: Number(el.sliderSpeed.value),
       steering_gain: Number(el.sliderSteer.value),
       steering_trim_pct: Number(el.sliderTrim.value),
+      camera_center_offset_px: Number(el.sliderCamOffset.value),
+      speed_scale: Number(el.sliderSpeedScale.value),
+      breakaway_kick_pct: Number(el.sliderKick.value),
+      live_transport_latency_s: Number(el.sliderLatency.value) / 1000.0,
     });
     flashSavedBadge();
   }, 60);
 }
 
-if (el.sliderSpeed) {
-  el.sliderSpeed.addEventListener("input", () => {
-    el.labelSpeed.textContent = `${el.sliderSpeed.value}%`;
-    sendSliders();
-  });
-}
-if (el.sliderSteer) {
-  el.sliderSteer.addEventListener("input", () => {
-    el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`;
-    sendSliders();
-  });
-}
-if (el.sliderTrim) {
-  el.sliderTrim.addEventListener("input", () => {
-    const v = Number(el.sliderTrim.value);
-    el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)}%`;
-    sendSliders();
-  });
-}
-const btnAutoTrim = document.getElementById("btn-auto-trim");
-if (btnAutoTrim) {
-  btnAutoTrim.addEventListener("click", async () => {
-    const res = await postJson("/api/auto_trim");
-    if (res) flashSavedBadge();
-  });
-}
+el.sliderSpeed.addEventListener("input", () => { el.labelSpeed.textContent = `${el.sliderSpeed.value}%`; sendSliders(); });
+el.sliderSteer.addEventListener("input", () => { el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`; sendSliders(); });
+el.sliderTrim.addEventListener("input", () => {
+  const v = Number(el.sliderTrim.value);
+  el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+  sendSliders();
+});
+el.sliderCamOffset.addEventListener("input", () => {
+  const v = Number(el.sliderCamOffset.value);
+  el.labelCamOffset.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)} px`;
+  sendSliders();
+});
+el.sliderSpeedScale.addEventListener("input", () => { el.labelSpeedScale.textContent = `${Number(el.sliderSpeedScale.value).toFixed(2)}x`; sendSliders(); });
+el.sliderKick.addEventListener("input", () => { el.labelKick.textContent = `${el.sliderKick.value}%`; sendSliders(); });
+el.sliderLatency.addEventListener("input", () => { el.labelLatency.textContent = `${el.sliderLatency.value} ms`; sendSliders(); });
+document.getElementById("btn-auto-trim").addEventListener("click", async () => {
+  const res = await postJson("/api/auto_trim");
+  if (res) flashSavedBadge();
+});
 
-// Manual Drive: Touch Steering Wheel + Tap Buttons + Spring-Back + WASD/123
+// Manual Drive + S13b Safety: automatic stop on window blur/focus loss!
 let holdSteerDir = 0;
+const CRUISE_IDLE_PCT = 25;
 
 function updateWheelVisual() {
   const deg = state.manualWheelNorm * 115;
   el.wheelRing.style.transform = `rotate(${deg.toFixed(1)}deg)`;
-  if (el.labelManualWheel) {
-    const pct = 50 + state.manualWheelNorm * 50;
-    const dir = pct >= 52 ? "RIGHT" : pct <= 48 ? "LEFT" : "STRAIGHT";
-    el.labelManualWheel.textContent = `${pct.toFixed(0)}% ${dir}`;
-  }
+  const pct = 50 + state.manualWheelNorm * 50;
+  const dir = pct >= 52 ? "RIGHT" : pct <= 48 ? "LEFT" : "STRAIGHT";
+  el.labelManualWheel.textContent = `${pct.toFixed(0)}% ${dir}`;
 }
-
-const CRUISE_IDLE_PCT = 25;
 
 function setManualThrottlePct(pct) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   el.labelManualThrottle.textContent = `${clamped}%`;
   state.manualThrottleTarget = clamped / 100.0;
-  el.gearBtns.forEach((btn) => {
-    btn.classList.toggle("active", Number(btn.dataset.gear) === clamped);
-  });
+  el.gearBtns.forEach((btn) => btn.classList.toggle("active", Number(btn.dataset.gear) === clamped));
   if (clamped > 0) ensureManualRunning();
+}
+
+function ensureManualRunning() {
+  if (state.driveMode === "manual" && !state.running && !state.emergencyStopped) {
+    state.running = true;
+    postJson("/api/start");
+  }
 }
 
 function sendManualInput() {
   if (state.driveMode !== "manual") return;
+  if (telemetryWs && telemetryWs.readyState === WebSocket.OPEN) {
+    telemetryWs.send(JSON.stringify({ type: "manual", wheel_norm: state.manualWheelNorm, throttle_norm: state.manualThrottleNorm }));
+    return;
+  }
   fetch("/api/manual", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      wheel_norm: state.manualWheelNorm,
-      throttle_norm: state.manualThrottleNorm,
-    }),
+    body: JSON.stringify({ wheel_norm: state.manualWheelNorm, throttle_norm: state.manualThrottleNorm }),
   }).catch(() => {});
 }
 
-let dragStartX = 0;
-let dragBaseWheel = 0;
+// Auto-stop manual drive immediately when browser tab/window loses focus (S13b safety rule!)
+window.addEventListener("blur", () => {
+  state.keysDown.clear();
+  holdSteerDir = 0;
+  state.wheelDragging = false;
+  if (state.driveMode === "manual" && state.running) {
+    setManualThrottlePct(0);
+    state.manualThrottleNorm = 0;
+    state.manualWheelNorm = 0;
+    updateWheelVisual();
+    sendManualInput();
+  }
+});
+
+let dragStartX = 0, dragBaseWheel = 0;
 el.touchWheel.addEventListener("pointerdown", (e) => {
   state.wheelDragging = true;
   dragStartX = e.clientX;
@@ -379,56 +527,23 @@ el.touchWheel.addEventListener("pointerdown", (e) => {
 });
 el.touchWheel.addEventListener("pointermove", (e) => {
   if (!state.wheelDragging) return;
-  const dx = e.clientX - dragStartX;
-  state.manualWheelNorm = Math.max(-1, Math.min(1, dragBaseWheel + dx / 85));
+  state.manualWheelNorm = Math.max(-1, Math.min(1, dragBaseWheel + (e.clientX - dragStartX) / 85));
   updateWheelVisual();
+  sendManualInput();
 });
-const releaseWheel = () => {
-  state.wheelDragging = false;
-};
+const releaseWheel = () => { state.wheelDragging = false; };
 el.touchWheel.addEventListener("pointerup", releaseWheel);
 el.touchWheel.addEventListener("pointercancel", releaseWheel);
 
-function ensureManualRunning() {
-  if (state.driveMode === "manual" && !state.running && !state.emergencyStopped) {
-    state.running = true;
-    if (state.manualThrottleTarget === 0) {
-      state.manualThrottleTarget = CRUISE_IDLE_PCT / 100.0;
-      el.labelManualThrottle.textContent = `${CRUISE_IDLE_PCT}%`;
-      el.gearBtns.forEach((btn) => {
-        btn.classList.toggle("active", Number(btn.dataset.gear) === CRUISE_IDLE_PCT);
-      });
-    }
-    postJson("/api/start");
-  }
-}
+el.gearBtns.forEach((btn) => btn.addEventListener("click", () => { setManualThrottlePct(Number(btn.dataset.gear)); sendManualInput(); }));
+el.btnManualStop.addEventListener("click", () => { setManualThrottlePct(0); state.manualThrottleNorm = 0; sendManualInput(); });
 
-el.gearBtns.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    setManualThrottlePct(Number(btn.dataset.gear));
-  });
+el.btnSteerLeft.addEventListener("pointerdown", (e) => { e.preventDefault(); holdSteerDir = -1; });
+el.btnSteerRight.addEventListener("pointerdown", (e) => { e.preventDefault(); holdSteerDir = 1; });
+["pointerup", "pointerleave", "pointercancel"].forEach((ev) => {
+  el.btnSteerLeft.addEventListener(ev, () => { holdSteerDir = 0; });
+  el.btnSteerRight.addEventListener(ev, () => { holdSteerDir = 0; });
 });
-
-if (el.btnSteerLeft) {
-  el.btnSteerLeft.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    holdSteerDir = -1;
-  });
-  const clearSteer = () => { holdSteerDir = 0; };
-  el.btnSteerLeft.addEventListener("pointerup", clearSteer);
-  el.btnSteerLeft.addEventListener("pointerleave", clearSteer);
-  el.btnSteerLeft.addEventListener("pointercancel", clearSteer);
-}
-if (el.btnSteerRight) {
-  el.btnSteerRight.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    holdSteerDir = 1;
-  });
-  const clearSteer = () => { holdSteerDir = 0; };
-  el.btnSteerRight.addEventListener("pointerup", clearSteer);
-  el.btnSteerRight.addEventListener("pointerleave", clearSteer);
-  el.btnSteerRight.addEventListener("pointercancel", clearSteer);
-}
 
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") {
@@ -451,66 +566,94 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => {
   const k = e.key.toLowerCase();
   state.keysDown.delete(k);
-  if ((k === "w" || k === "arrowup") && state.driveMode === "manual" && state.running) {
-    // Settle smoothly to Cruise Idle (22%) instead of dropping to 0%
-    if (state.manualThrottleTarget > CRUISE_IDLE_PCT / 100.0) {
-      setManualThrottlePct(CRUISE_IDLE_PCT);
-    }
+  if ((k === "w" || k === "arrowup") && state.driveMode === "manual" && state.running && state.manualThrottleTarget > CRUISE_IDLE_PCT / 100.0) {
+    setManualThrottlePct(CRUISE_IDLE_PCT);
   }
 });
 
-// Smooth 25Hz manual input loop + spring-back auto-centering
 setInterval(() => {
   if (state.driveMode !== "manual") return;
-
   const left = state.keysDown.has("a") || state.keysDown.has("arrowleft") || holdSteerDir < 0;
   const right = state.keysDown.has("d") || state.keysDown.has("arrowright") || holdSteerDir > 0;
   const fwd = state.keysDown.has("w") || state.keysDown.has("arrowup");
   const brake = state.keysDown.has("s") || state.keysDown.has("arrowdown");
 
-  if (left && !right) {
-    state.manualWheelNorm = Math.max(-1, state.manualWheelNorm - 0.14);
-  } else if (right && !left) {
-    state.manualWheelNorm = Math.min(1, state.manualWheelNorm + 0.14);
-  } else if (!state.wheelDragging) {
-    // Smooth spring-back toward center
-    state.manualWheelNorm *= 0.72;
+  if (left && !right) state.manualWheelNorm = Math.max(-1, state.manualWheelNorm - 0.28);
+  else if (right && !left) state.manualWheelNorm = Math.min(1, state.manualWheelNorm + 0.28);
+  else if (!state.wheelDragging) {
+    state.manualWheelNorm *= 0.62;
     if (Math.abs(state.manualWheelNorm) < 0.015) state.manualWheelNorm = 0;
   }
 
   if (fwd) {
-    state.manualThrottleTarget = Math.min(1, state.manualThrottleTarget + 0.02);
-    const pct = Math.round(state.manualThrottleTarget * 100);
-    el.labelManualThrottle.textContent = `${pct}%`;
+    state.manualThrottleTarget = Math.min(1, state.manualThrottleTarget + 0.03);
+    el.labelManualThrottle.textContent = `${Math.round(state.manualThrottleTarget * 100)}%`;
   } else if (brake) {
     setManualThrottlePct(0);
   }
 
-  // Smooth time-based throttle ramping (~40%/s between gears)
-  const dt = 0.04;
-  const maxStep = 0.40 * dt;
+  const maxStep = 1.2 * 0.025;
   const diff = state.manualThrottleTarget - state.manualThrottleNorm;
-  if (diff > 0) {
-    state.manualThrottleNorm = Math.min(state.manualThrottleTarget, state.manualThrottleNorm + maxStep);
-  } else if (diff < 0) {
-    state.manualThrottleNorm = Math.max(state.manualThrottleTarget, state.manualThrottleNorm - maxStep);
-  }
+  if (diff > 0) state.manualThrottleNorm = Math.min(state.manualThrottleTarget, state.manualThrottleNorm + maxStep);
+  else if (diff < 0) state.manualThrottleNorm = Math.max(state.manualThrottleTarget, state.manualThrottleNorm - maxStep);
 
   updateWheelVisual();
   sendManualInput();
-}, 40);
+}, 25);
 
-// WebSocket telemetry
+// Zero-buffer binary WebSocket video canvas renderer (1-frame-max, drop-stale!)
+function connectVideoStream() {
+  if (!el.overlayCanvas) return;
+  const ctx = el.overlayCanvas.getContext("2d");
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws/video`);
+  ws.binaryType = "blob";
+
+  let rendering = false;
+  let pendingBlob = null;
+
+  async function renderBlob(blob) {
+    rendering = true;
+    try {
+      const bitmap = await createImageBitmap(blob);
+      if (el.overlayCanvas.width !== bitmap.width || el.overlayCanvas.height !== bitmap.height) {
+        el.overlayCanvas.width = bitmap.width;
+        el.overlayCanvas.height = bitmap.height;
+      }
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+    } catch (_) {
+    } finally {
+      rendering = false;
+      if (pendingBlob) {
+        const next = pendingBlob;
+        pendingBlob = null;
+        renderBlob(next);
+      }
+    }
+  }
+
+  ws.onmessage = (evt) => {
+    if (!(evt.data instanceof Blob)) return;
+    if (rendering) pendingBlob = evt.data;
+    else renderBlob(evt.data);
+  };
+  ws.onclose = () => setTimeout(connectVideoStream, 1000);
+}
+
 function connectTelemetry() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
+  telemetryWs = ws;
   ws.onmessage = (evt) => {
-    try {
-      applyStatus(JSON.parse(evt.data));
-    } catch (_) {}
+    try { applyStatus(JSON.parse(evt.data)); } catch (_) {}
   };
-  ws.onclose = () => setTimeout(connectTelemetry, 1500);
+  ws.onclose = () => {
+    if (telemetryWs === ws) telemetryWs = null;
+    setTimeout(connectTelemetry, 1000);
+  };
 }
 
 fetch("/api/status").then((r) => r.json()).then(applyStatus).catch(() => {});
+connectVideoStream();
 connectTelemetry();

@@ -48,11 +48,20 @@ def test_encode_drive_packet_bounds_and_no_reverse() -> None:
 
 
 def test_tech_fpv_driver_send_and_emergency_stop() -> None:
-    """TechFPVCarDriver must send valid 16-byte UDP packets and center/stop on emergency_stop()."""
+    """TechFPVCarDriver must block motion when drive_enabled=False, send valid UDP when enabled, and stop on E-stop."""
     driver = TechFPVCarDriver(car_ip="127.0.0.1", control_port=23458, auto_start=False)
     mock_sock = MagicMock()
     driver._sock = mock_sock  # noqa: SLF001
 
+    # Safety gate: drive_enabled=False must force STOP (50%, 0%)
+    driver.send_command(75.0, 50.0)
+    gated_pkt, _ = mock_sock.sendto.call_args[0]
+    assert gated_pkt[STEERING_BYTE_OFFSET] == STEERING_CENTER
+    assert gated_pkt[THROTTLE_BYTE_OFFSET] == THROTTLE_STOP
+
+    # Enable drive gate -> sends live command
+    driver.set_drive_enabled(True)
+    mock_sock.reset_mock()
     driver.send_command(75.0, 50.0)
     assert mock_sock.sendto.called
     sent_pkt, addr = mock_sock.sendto.call_args[0]
@@ -63,6 +72,7 @@ def test_tech_fpv_driver_send_and_emergency_stop() -> None:
 
     mock_sock.reset_mock()
     driver.emergency_stop()
+    assert driver.drive_enabled is False
     assert driver.last_wheel_pct == 50.0
     assert driver.last_speed_pct == 0.0
     assert mock_sock.sendto.call_count == 5
@@ -82,6 +92,8 @@ def test_tech_fpv_driver_calibration_trim_and_scale() -> None:
     )
     mock_sock = MagicMock()
     driver._sock = mock_sock  # noqa: SLF001
+    driver.set_drive_enabled(True)
+    mock_sock.reset_mock()
 
     driver.send_command(50.0, 40.0)
     sent_pkt, _ = mock_sock.sendto.call_args[0]

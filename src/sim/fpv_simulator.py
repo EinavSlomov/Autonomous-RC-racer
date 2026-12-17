@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import logging
 import math
@@ -24,7 +25,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
-TrackLayout = Literal["official_mat", "hairpins", "chicane"]
+TrackLayout = Literal["official_mat", "hairpins", "chicane", "parallel_lanes"]
 
 
 @dataclass
@@ -40,6 +41,7 @@ class SimState:
     off_track: bool
     lateral_distance_m: float
     layout: str
+    curb_violation: bool = False
 
 
 def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 44) -> np.ndarray:
@@ -82,12 +84,18 @@ class FPVSimulator:
         layout: str = "official_mat",
         wheelbase_m: float = 0.11,
         surface_theme: str = "asphalt",
+        real_car_stress: bool = False,
     ) -> None:
         self.wheelbase_m = wheelbase_m
-        # Calibrated for 1:24 simulator mat hairpins
+        # Calibrated for simulator mat hairpins
         self.max_steer_rad = math.radians(48.0)
         self.max_speed_mps = 1.65
         self.surface_theme: str = surface_theme if surface_theme in ("asphalt", "poster_board") else "asphalt"
+        self.real_car_stress: bool = bool(real_car_stress)
+        self._stress_delay_frames: int = 5  # ~167 ms @ 30fps (S13b measured 168ms!)
+        self._stress_trim_bias_pct: float = -8.0
+        self._cmd_delay_q: deque[tuple[float, float]] = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
+        self._frame_counter: int = 0
 
         self._mat_img: np.ndarray = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
         self._minimap_base: np.ndarray = np.zeros((self.MINIMAP_H, self.MINIMAP_W, 3), dtype=np.uint8)
@@ -103,18 +111,27 @@ class FPVSimulator:
         self._last_idx = 0
         self._passed_halfway = False
         self.off_track = False
+        self.curb_violation = False
+        self.curb_violation_count = 0
         self.lateral_distance_m = 0.0
         self.respawn_count = 0
         self.wrong_way_count = 0
         self.penalty_time_s = 0.0
         self._stall_timer_s = 0.0
         self._wrong_way_frames = 0
+        self._frame_counter = 0
+        self._cmd_delay_q = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
 
         self.set_layout(layout)
 
     @staticmethod
     def available_layouts() -> list[str]:
-        return ["official_mat", "hairpins", "chicane"]
+        return ["official_mat", "hairpins", "chicane", "parallel_lanes"]
+
+    def set_real_car_stress(self, enabled: bool) -> None:
+        """Toggle S13b Real-Car Stress Profile (168ms latency, -8% trim bias, purple LED glow)."""
+        self.real_car_stress = bool(enabled)
+        self._cmd_delay_q = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
 
     @property
     def lap_progress(self) -> float:
@@ -133,7 +150,7 @@ class FPVSimulator:
         """Switch track layout (`official_mat`, `hairpins`, `chicane`) and reset pose."""
         if layout == "standard":
             layout = "official_mat"
-        if layout not in ("official_mat", "hairpins", "chicane"):
+        if layout not in ("official_mat", "hairpins", "chicane", "parallel_lanes"):
             layout = "official_mat"
         self.layout = layout  # type: ignore[assignment]
         self._centerline_px = self._generate_track_centerline(self.layout)
@@ -153,12 +170,16 @@ class FPVSimulator:
         self._last_idx = 0
         self._passed_halfway = False
         self.off_track = False
+        self.curb_violation = False
+        self.curb_violation_count = 0
         self.lateral_distance_m = 0.0
         self.respawn_count = 0
         self.wrong_way_count = 0
         self.penalty_time_s = 0.0
         self._stall_timer_s = 0.0
         self._wrong_way_frames = 0
+        self._frame_counter = 0
+        self._cmd_delay_q = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
 
     def _generate_track_centerline(self, layout: TrackLayout) -> np.ndarray:
         """Generate a smooth, closed 2D track centerline in pixel coordinates."""
@@ -197,6 +218,29 @@ class FPVSimulator:
                 [160, 1030],  # Rejoining Left Main Straight
             ])
             return _catmull_rom_closed(waypoints, samples_per_seg=36)
+
+        if layout == "parallel_lanes":
+            # Tight multi-lane switchback where adjacent parallel lanes appear side-by-side in FPV!
+            waypoints = np.float32([
+                [170, 1180],
+                [170, 700],
+                [170, 220],
+                [295, 140],
+                [420, 220],
+                [420, 700],
+                [420, 1120],
+                [545, 1210],
+                [670, 1120],
+                [670, 680],
+                [670, 230],
+                [795, 145],
+                [900, 240],
+                [900, 750],
+                [885, 1230],
+                [530, 1295],
+                [240, 1280],
+            ])
+            return _catmull_rom_closed(waypoints, samples_per_seg=34)
 
         n_pts = 720
         t = np.linspace(0.0, 2.0 * math.pi, n_pts, endpoint=False)
@@ -381,6 +425,13 @@ class FPVSimulator:
         """Advance Kinematic Bicycle Model by `dt` seconds given Wheel% and Speed%."""
         dt_safe = max(1e-3, min(float(dt), 0.1))
 
+        if self.real_car_stress:
+            eff_wheel, eff_speed = self._cmd_delay_q[0]
+            self._cmd_delay_q.append((float(wheel_pct), float(speed_pct)))
+            # Mechanical trim bias + motor stiction below 18%
+            wheel_pct = float(np.clip(eff_wheel + self._stress_trim_bias_pct, 0.0, 100.0))
+            speed_pct = 0.0 if eff_speed < 18.0 else eff_speed
+
         steer_norm = float(np.clip((wheel_pct - 50.0) / 50.0, -1.0, 1.0))
         target_steer = steer_norm * self.max_steer_rad
         # Smooth steering servo lag + rate limit matched to physical 1:64 RC car
@@ -411,6 +462,9 @@ class FPVSimulator:
         min_dist_px = float(dists[nearest_idx])
 
         self.lateral_distance_m = min_dist_px / self.PX_PER_M
+        self.curb_violation = min_dist_px > (self.TRACK_HALF_WIDTH_PX - 8)
+        if self.curb_violation:
+            self.curb_violation_count += 1
         self.off_track = min_dist_px > (self.TRACK_HALF_WIDTH_PX + 12)
 
         # Wrong-way guard: dot product between car forward vector and track tangent
@@ -478,6 +532,7 @@ class FPVSimulator:
             off_track=self.off_track,
             lateral_distance_m=self.lateral_distance_m,
             layout=self.layout,
+            curb_violation=self.curb_violation,
         )
 
     def render_fpv_frame(self) -> np.ndarray:
@@ -544,6 +599,15 @@ class FPVSimulator:
         ], dtype=np.int32)
         cv2.fillPoly(frame, [bumper], (24, 26, 32))
         cv2.polylines(frame, [bumper], isClosed=False, color=(64, 72, 86), thickness=1, lineType=cv2.LINE_AA)
+
+        # S13b Real-Car Stress visual artifacts: bottom-10% purple LED glow
+        if self.real_car_stress:
+            self._frame_counter += 1
+            led_h = int(self.FPV_H * 0.11)
+            grad = np.linspace(0.0, 1.0, led_h, dtype=np.float32)[:, None, None]
+            purple_tint = np.array([[[42.0, 10.0, 36.0]]], dtype=np.float32) * grad
+            bot = frame[self.FPV_H - led_h :, :, :].astype(np.float32) + purple_tint
+            frame[self.FPV_H - led_h :, :, :] = np.clip(bot, 0, 255).astype(np.uint8)
 
         return frame
 

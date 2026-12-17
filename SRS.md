@@ -1,39 +1,41 @@
 # Software Requirements Specification (SRS)
-**Project:** Autonomous FPV RC Car Control, RL Training & Simulation Framework  
+**Project:** Autonomous FPV RC Racer — Unified Real-Time Perception, Control & Digital Twin Framework  
 **Course:** Introduction to Software Engineering (I2SE) — Exercise 4: The Amazing Race  
 **Authors:** Einav Slomov and Ohad Ben Nun
 
 ## 1. System Overview & Scope
-The system provides a closed-loop autonomous driving pipeline capable of processing low-mounted FPV camera streams, training and running a **Reinforcement Learning (`PPO CnnPolicy`)** vision-only driver on an external inference microservice (`AI_SERVER_URL`) with seamless local fallback, simulating vehicle dynamics on multi-layout racing mats, and logging frame-synchronized telemetry (`original.mp4`, `overlay.mp4`, `commands.csv`, `DEMO_SUMMARY.html`).
+The system provides a single, unified, real-time closed-loop autonomous driving framework for the **1:64 Tech FPV Car** (`wheelbase = 4.4 cm`, `width = 3.0 cm`, `max_steer = 19.0°`, `R_min = 13.0 cm`, `25 FPS H.264 RTSP`, `UDP 23458`). It combines a surface-agnostic topological BEV ego-corridor perception engine, a latency-compensated **Smith Predictor + Front-Axle Stanley + Pure Pursuit Feedforward + Closed-Form CBF Curb Safety Filter + 4-Stage Exit-Anchor Recovery** controller, a context-isolated Safe Online Learner, a Digital Twin 2.5D FPV simulator, and lock-step telemetry logging (`original.mp4`, `overlay.mp4`, `commands.csv`, `DEMO_SUMMARY.html`).
 
 ## 2. Functional Requirements
 
 ### 2.1 Video & Simulation Sources (`FR-SRC`)
-- **FR-SRC-01:** Support three interchangeable input modes via a unified `FrameSource` interface: `VideoFileSource`, `FPVSimulatorSource`, and `LiveCameraSource`.
-- **FR-SRC-02:** Automatically scan `data/sample_videos/` for `.mp4`/`.avi` files and include a built-in synthetic video generator so evaluators can test immediately without external files.
+- **FR-SRC-01:** Support three interchangeable input modes via a unified `FrameSource` interface: `TechFPVFrameSource` (`25 FPS` zero-queue RTSP), `FPVSimulatorSource` (`30 FPS` Digital Twin), and `VideoFileSource` (recorded `.mp4`/`.avi` replay).
+- **FR-SRC-02:** Automatically scan `data/sample_videos/` and include a built-in synthetic video generator (`src/vision/sample_generator.py`) for zero-setup evaluation.
 
 ### 2.2 Perception & Visual Overlay (`FR-VIS`)
-- **FR-VIS-01:** Apply perspective-matched Trapezoidal ROI cropping (bottom 52% of frame, `0.68` top width, `0.92` bottom width) to eliminate background clutter and side scenery.
-- **FR-VIS-02:** Extract track centerlines using high-contrast Grayscale + CLAHE (`clipLimit=2.5`), Otsu/percentile thresholding, BEV vertical dash bridging, and contour continuity filtering, with red/white curb fallback.
-- **FR-VIS-03:** Render the 4-point Trapezoid ROI polygon, smooth yellow centerline trajectory (`BGR: (0, 230, 255)`), `Wheel` (`0%–100%`) & `Speed` (`0%–100%`) telemetry, `STATUS: TRACKING OK / RECOVERY`, `Lane Lock %`, and `PILOT: RL-PPO (External Server / Local Fallback)` + `Inference: X.X ms` onto the output frame.
+- **FR-VIS-01:** Apply S13b-calibrated bottom-50% ROI (`roi_top = 0.50`, matching measured `0.534*H` horizon) with purple-LED bottom-10% immunity and raw-gray polarity canonicalization with hysteresis (supporting both `dark_on_light` poster boards and `light_on_dark` asphalt mats).
+- **FR-VIS-02:** Extract full-width curb barriers (connected-component red/white curb absorption on asphalt; solid-border classification on poster board) and perform **Bumper-Anchored Topological Ego-Corridor Propagation** so parallel/future track segments beyond a curb are topologically unreachable.
+- **FR-VIS-03:** Maintain an Ego-Motion Kalman-predicted centerline with 3-height innovation gating, row-binned ridge-regularized polynomial fitting, auto-scaled `px_per_m`, and symmetric curb-to-centerline fallback (for both asphalt and poster board).
+- **FR-VIS-04:** Render the Trapezoid ROI polygon, detected left/right curbs, smooth yellow centerline (`BGR: (0, 230, 255)`), `Wheel` (`0%–100%`) & `Speed` (`0%–100%`), `STATUS: TRACKING OK / CBF CURB SHIELD / RECOVERY`, `Lane Lock %`, `Vision ms`, and optional **BEV Corridor PiP**.
 
-### 2.3 Reinforcement Learning & External Inference (`FR-RL`)
-- **FR-RL-01 (`FPVRacerEnv`):** Wrap `FPVSimulator` in a standard `gymnasium.Env` using vision-only `84x84x1` normalized `[0..1]` grayscale CLAHE ROI observations (no privileged simulator coordinates) and continuous actions `[-1, 1] x [0, 1]` mapped to `Wheel (0%..100%)` and `Speed (25%..85%)`.
-- **FR-RL-02 (Reward & Generalization):** Shape rewards with forward track progress (`+1.5 * delta_progress`), centerline alignment (`+0.5 * (1 - offset)`), speed bonus (`+0.3 * speed_norm`), and off-track/wrong-way termination penalty (`-10.0`), with domain randomization (layout, start pose, brightness/contrast jitter, sensor noise) on every `reset()`.
-- **FR-RL-03 (External Inference Microservice):** Run `PPO("CnnPolicy")` on a decoupled FastAPI inference server (`src/ai_server/server.py`, port `8001`, `/predict` & `/health`) configured via `AI_SERVER_URL`, with `RLPilot` (`src/control/rl_pilot.py`) automatically falling back to local in-process inference if the remote server is unreachable.
-- **FR-RL-04 (Classic Baseline):** Retain the deterministic `HybridController` (Pure Pursuit + PID + Online UCB Tuner) as a selectable `Classic Baseline` comparison option in the Tuning drawer.
+### 2.3 Unified Control, Curb Safety & Online Learning (`FR-CTRL`)
+- **FR-CTRL-01 (Latency Compensation):** Compensate the verified `S13b` `155–170 ms` hardware/Wi-Fi delay via a **Kinematic Smith Predictor** integrating buffered commands over $\tau_{\text{tick}} = \tau_{\text{hw}} + (\text{frame\_age} + \text{vision\_ms})/1000$.
+- **FR-CTRL-02 (Wide-Line & Stanley/PP):** Combine Front-Axle Stanley (scaled by physical velocity $v_{\text{est}}$), Speed-Adaptive Pure Pursuit Curvature Feedforward, and a **Curvature-Feasible Wide-Line Planner** (allowing safe outer-margin entry for `11.5 cm` turns with `R_min = 13.0 cm`).
+- **FR-CTRL-03 (Closed-Form CBF Curb Shield):** Enforce a smooth discrete-time Control Barrier Function on both left and right curb distances (active on BOTH outside drift and inside apexes) with coordinated speed reduction.
+- **FR-CTRL-04 (4-Stage Exit-Anchor Recovery):** Detect off-track exits early, track relative dead-reckoning pose `(x_rel, y_rel, yaw_rel)`, steer back via curb/roadbed centroid, enforce `|yaw_rel| <= 90°` anti-U-turn and post-reentry heading verification, and apply a `0.35 s` re-entry speed ramp.
+- **FR-CTRL-05 (Safe Multi-Lap Learning):** Run a context-isolated (`mode + layout/surface`) SafeOpt-style online learner (`src/control/online_tuner.py`) with monotonic safety (curb violations block speed increases and trigger safe backoff).
 
 ### 2.4 Telemetry & Frame-Exact Logging (`FR-LOG`)
-- **FR-LOG-01:** Record `original.mp4`, `overlay.mp4`, `commands.csv` (`time,frame,wheel,speed`), and a self-contained `DEMO_SUMMARY.html` scorecard in strict lock-step synchronization matching the exact source video frame rate.
+- **FR-LOG-01:** Record `original.mp4`, `overlay.mp4`, `commands.csv` (`time,frame,wheel,speed`), and `DEMO_SUMMARY.html` in strict 1:1 lock-step synchronization at the exact source frame rate (`25 FPS` Live Car, exact video FPS, `30 FPS` Simulator).
 
-### 2.5 Web User Interface (`FR-UI`)
-- **FR-UI-01:** Provide a responsive, zero-scroll `100vh` Warm Daylight Studio cockpit (`http://localhost:8000`) with a 3-zone header (`Source Mode`, `AI / Manual`, `RL Model / Classic`, `Start / Pause`, `Reset`, `STOP`).
-- **FR-UI-02:** Support `Autonomous AI` (`RL-PPO` primary) and `Manual Drive` (in `Simulator` and `Live Car` modes, locked to AI in `Video` mode) with a latching 3-gear speed selector (`1 · SLOW 25%`, `2 · MED 45%`, `3 · FAST 70%`, `STOP 0%`) and proportional spring-back steering wheel.
+### 2.5 Web & Smartphone User Interface (`FR-UI`)
+- **FR-UI-01:** Provide a responsive, zero-scroll `100vh` Warm Daylight Studio cockpit (`http://localhost:8000`) with zero-buffer binary `/ws/video` canvas, BEV PiP toggle, Left/Right Curb Clearance bars, 60-second Ex4 race timer, AC Power health pill, and a 3-tab sidebar (`Race & Sim`, `Calibrate`, `Replay & Logs`).
+- **FR-UI-02:** Support `Autonomous AI` and `Manual Drive` (touch steering + 3-gear selector + automatic stop on window blur/focus loss).
 
-### 2.6 Hardware Abstraction (`FR-HAL`)
-- **FR-HAL-01:** Route simulator/mock commands through `VehicleInterface` (`src/hal/car_driver.py`) and physical **Tech FPV Car** control through `TechFPVCarDriver` (`src/hardware/tech_fpv_car.py`: RTSP `rtsp://172.16.11.1/live/ch00_1` + 20 Hz UDP `23458` 16-byte XOR-checksum packets, zero reverse, immediate stop+center on pause/E-stop/shutdown).
+### 2.6 Hardware Abstraction & Calibration (`FR-HAL`)
+- **FR-HAL-01:** Drive the physical **Tech FPV Car** via `TechFPVCarDriver` (`src/hardware/tech_fpv_car.py`: zero-queue PyAV RTSP with `512 KB` buffer / `NOBUFFER` / `LOW_DELAY` / `thread_count=1`, `150 ms` stale-frame guard, coordinated `25 Hz` UDP `23458` 16-byte XOR packets, `drive_enabled` hardware safety gate, 6-layer calibration including breakaway kickstart and asymmetric L/R steering scale).
 
 ## 3. Non-Functional Requirements
-- **NFR-01 (Latency):** End-to-end vision + RL inference latency $\le 20\text{ ms}$ ($\ge 50\text{ FPS}$) on standard laptop CPUs.
-- **NFR-02 (Portability):** Zero Docker dependency; self-bootstrapping via `START.bat` and `start.sh`.
-- **NFR-03 (Reliability):** All RL environment, inference server, vision, control, simulation, and CSV logging modules must pass automated `pytest` unit and integration tests.
+- **NFR-01 (Total End-to-End Latency):** Laptop capture-to-UDP processing $\le 12\text{ ms}$ (vision $< 10\text{ ms}$), keeping total system latency $\le 0.20\text{ s}$ (`~165–175 ms` typical on AC power).
+- **NFR-02 (KISS Portability):** Lightweight dependencies (zero PyTorch/Docker bloat), offline-safe `START.bat` and `start.sh` launchers.
+- **NFR-03 (Reliability):** All vision, control, CBF, hardware safety gate, and zero-respawn/zero-curb-violation E2E tests must pass via `pytest`.

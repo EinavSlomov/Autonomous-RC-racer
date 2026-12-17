@@ -1,4 +1,4 @@
-"""FastAPI application for Warm Daylight Racing Studio."""
+"""FastAPI application for Warm Daylight Racing Studio (Unified Autonomous RC Racer)."""
 
 from __future__ import annotations
 
@@ -6,17 +6,15 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.pipeline import RacingPipeline
 
-
 WEB_DIR = Path("web")
 pipeline = RacingPipeline()
-pipeline.set_mode("live")
 
 
 @asynccontextmanager
@@ -25,7 +23,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     pipeline.shutdown()
 
 
-app = FastAPI(title="Autonomous FPV RC Racer Studio", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Autonomous FPV RC Racer Studio", version="2.0.0", lifespan=lifespan)
 
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
@@ -42,10 +40,17 @@ class ParamsRequest(BaseModel):
     steering_gain: float | None = Field(default=None, ge=0.2, le=2.5)
     steering_expo: float | None = Field(default=None, ge=0.0, le=0.95)
     layout: str | None = None
+    surface_theme: str | None = None
+    real_car_stress: bool | None = None
+    show_bev_pip: bool | None = None
     video_name: str | None = None
-    pilot_mode: str | None = None
     steering_trim_pct: float | None = Field(default=None, ge=-20.0, le=20.0)
+    left_steer_scale: float | None = Field(default=None, ge=0.5, le=1.5)
+    right_steer_scale: float | None = Field(default=None, ge=0.5, le=1.5)
+    camera_center_offset_px: float | None = Field(default=None, ge=-45.0, le=45.0)
     speed_scale: float | None = Field(default=None, ge=0.5, le=1.5)
+    breakaway_kick_pct: float | None = Field(default=None, ge=0.0, le=50.0)
+    live_transport_latency_s: float | None = Field(default=None, ge=0.0, le=0.30)
 
 
 class DriveModeRequest(BaseModel):
@@ -92,6 +97,12 @@ async def reset_pipeline() -> dict:
     return pipeline.get_status()
 
 
+@app.post("/api/lap")
+async def mark_lap() -> dict:
+    pipeline.mark_manual_lap()
+    return pipeline.get_status()
+
+
 @app.post("/api/tuner/reset")
 async def reset_tuner() -> dict:
     pipeline.reset_tuner()
@@ -128,10 +139,17 @@ async def update_params(req: ParamsRequest) -> dict:
         steering_gain=req.steering_gain,
         steering_expo=req.steering_expo,
         layout=req.layout,
+        surface_theme=req.surface_theme,
+        real_car_stress=req.real_car_stress,
+        show_bev_pip=req.show_bev_pip,
         video_name=req.video_name,
-        pilot_mode=req.pilot_mode,
         steering_trim_pct=req.steering_trim_pct,
+        left_steer_scale=req.left_steer_scale,
+        right_steer_scale=req.right_steer_scale,
+        camera_center_offset_px=req.camera_center_offset_px,
         speed_scale=req.speed_scale,
+        breakaway_kick_pct=req.breakaway_kick_pct,
+        live_transport_latency_s=req.live_transport_latency_s,
     )
     return pipeline.get_status()
 
@@ -148,21 +166,30 @@ async def set_manual_input(req: ManualInputRequest) -> dict:
     return {"ok": True}
 
 
+async def _mjpeg_overlay_generator() -> AsyncGenerator[bytes, None]:
+    last_seq = -1
+    while True:
+        seq, jpg = pipeline.get_overlay_jpeg_if_newer(last_seq)
+        if jpg:
+            last_seq = seq
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+            await asyncio.sleep(0.005)
+        else:
+            await asyncio.sleep(0.01)
+
+
 async def _mjpeg_generator(fetch_fn) -> AsyncGenerator[bytes, None]:
     while True:
         jpg = fetch_fn()
         if jpg:
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-            )
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
         await asyncio.sleep(0.033)
 
 
 @app.get("/api/stream/overlay.mjpg")
 async def stream_overlay() -> StreamingResponse:
     return StreamingResponse(
-        _mjpeg_generator(pipeline.get_overlay_jpeg),
+        _mjpeg_overlay_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
@@ -180,11 +207,7 @@ async def download_logs() -> FileResponse:
     zip_path = pipeline.export_logs_zip()
     if not zip_path.exists():
         raise HTTPException(status_code=404, detail="No race logs recorded yet.")
-    return FileResponse(
-        path=str(zip_path),
-        media_type="application/zip",
-        filename="race_logs.zip",
-    )
+    return FileResponse(path=str(zip_path), media_type="application/zip", filename="race_logs.zip")
 
 
 @app.get("/api/summary/report", response_class=HTMLResponse)
@@ -195,12 +218,50 @@ async def get_summary_report() -> HTMLResponse:
     return HTMLResponse("<h1>No run recorded yet</h1><p>Start and pause a run first to generate DEMO_SUMMARY.html.</p>")
 
 
-@app.websocket("/ws/telemetry")
-async def ws_telemetry(websocket: WebSocket) -> None:
+@app.websocket("/ws/video")
+async def ws_video(websocket: WebSocket) -> None:
+    """Zero-buffer binary JPEG stream over WebSocket (1-frame-max)."""
     await websocket.accept()
+    last_seq = -1
     try:
         while True:
-            await websocket.send_json(pipeline.get_status())
-            await asyncio.sleep(0.08)
-    except WebSocketDisconnect:
+            seq, jpg = pipeline.get_overlay_jpeg_if_newer(last_seq)
+            if jpg:
+                last_seq = seq
+                await websocket.send_bytes(jpg)
+                await asyncio.sleep(0.004)
+            else:
+                await asyncio.sleep(0.006)
+    except Exception:  # noqa: BLE001
         pass
+
+
+@app.websocket("/ws/telemetry")
+async def ws_telemetry(websocket: WebSocket) -> None:
+    """Full-duplex WebSocket: pushes telemetry JSON and receives low-latency manual control inputs."""
+    await websocket.accept()
+
+    async def _send_loop() -> None:
+        while True:
+            await websocket.send_json(pipeline.get_status())
+            await asyncio.sleep(0.06)
+
+    async def _recv_loop() -> None:
+        while True:
+            msg = await websocket.receive_json()
+            if isinstance(msg, dict) and msg.get("type") == "manual":
+                w = float(msg.get("wheel_norm", 0.0))
+                t = float(msg.get("throttle_norm", 0.0))
+                pipeline.set_manual_input(w, t)
+
+    send_task = asyncio.create_task(_send_loop())
+    recv_task = asyncio.create_task(_recv_loop())
+    try:
+        done, pending = await asyncio.wait({send_task, recv_task}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in done:
+            _ = task.exception() if not task.cancelled() else None
+    except Exception:  # noqa: BLE001
+        send_task.cancel()
+        recv_task.cancel()

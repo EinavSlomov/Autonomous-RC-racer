@@ -41,13 +41,18 @@ if not exist "venv\Scripts\python.exe" (
 
 call "venv\Scripts\activate.bat"
 
-REM Ensure all dependencies (including new additions) are installed
-echo [2/3] Checking/installing dependencies from requirements.txt...
-"venv\Scripts\python.exe" -m pip install -q -r requirements.txt
+REM Offline-safe dependency check (never blocks on car's offline Wi-Fi 172.16.11.1!)
+"venv\Scripts\python.exe" -c "import av, cv2, fastapi, httpx, numpy, pytest, uvicorn, yaml" >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [ERROR] Failed to install dependencies.
-    pause
-    exit /b 1
+    echo [2/3] Installing missing dependencies from requirements.txt...
+    "venv\Scripts\python.exe" -m pip install -q -r requirements.txt
+    if %errorlevel% neq 0 (
+        echo [ERROR] Failed to install dependencies. Connect to internet for first-time setup.
+        pause
+        exit /b 1
+    )
+) else (
+    echo [2/3] Dependencies verified - offline ready.
 )
 
 echo [3/3] Checking port 8000 and starting server on http://localhost:8000 ...
@@ -65,16 +70,10 @@ if %errorlevel% neq 0 (
 echo Press Ctrl+C in this window to stop the server.
 echo.
 
-REM Start external AI Inference Server only if AI_SERVER_URL is explicitly configured
-if not "%AI_SERVER_URL%"=="" (
-    echo Starting External AI Inference Server on port 8001...
-    start "RL-AI-Server" /b "venv\Scripts\python.exe" -m uvicorn src.ai_server.server:app --host 127.0.0.1 --port 8001
-)
-
 REM Open default browser shortly after server starts
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:8000"
 
-"venv\Scripts\python.exe" -m uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src --reload-dir config --reload-dir web
+"venv\Scripts\python.exe" -m uvicorn src.main:app --host 0.0.0.0 --port 8000
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] Server exited with an error.

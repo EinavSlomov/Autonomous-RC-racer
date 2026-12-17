@@ -210,3 +210,46 @@ def test_anti_loop_stall_guard_and_intra_lap_tuner_persistence(tmp_path) -> None
     assert reloaded.total_pulls == 1
     reloaded.reset_learned_params()
     assert not persist_file.exists()
+
+
+def test_cbf_curb_shield_and_monotonic_safe_learner() -> None:
+    """CBF must push away from an imminent curb even during a turn; OnlineTuner must back off speed on curb hits."""
+    ctrl = HybridController()
+    # Car very close to left curb (0.015 m) while turning left -> CBF must push steering RIGHT
+    near_left_curb = LaneResult(
+        detected=True,
+        confidence=0.95,
+        lateral_error=-0.10,
+        heading_error=-0.30,
+        curvature=0.35,
+        front_lateral_error_m=-0.005,
+        front_heading_error_rad=-0.30,
+        poly_coeffs_bev=(0.0, 0.3, 155.0),
+        px_per_m=1600.0,
+        left_curb_dist_m=0.015,
+        right_curb_dist_m=0.095,
+        left_curb_clearance=0.25,
+        right_curb_clearance=1.0,
+        curbs_detected_count=2,
+        curbs_virtual=False,
+    )
+    cmd = ctrl.compute(near_left_curb, dt=1.0 / 30.0)
+    assert cmd.cbf_active is True
+    assert cmd.wheel_pct >= 50.0  # pushed right away from left curb!
+
+    # SafeOpt monotonic safety: curb violations must NEVER increase max_speed_cap_pct
+    tuner = OnlineTuner(config={"enabled": True})
+    res = tuner.optimize_from_run(
+        mean_abs_lateral_error=0.10,
+        steering_oscillation=0.05,
+        lane_lock_ratio=1.0,
+        recovery_ratio=0.0,
+        mean_speed_pct=30.0,
+        current_steering_gain=1.05,
+        current_max_speed_cap_pct=34.0,
+        current_latency_s=0.168,
+        curb_violations=3,
+        mode="live",
+    )
+    assert res["max_speed_cap_pct"] < 34.0
+

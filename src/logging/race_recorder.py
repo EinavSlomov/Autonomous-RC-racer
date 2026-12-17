@@ -1,7 +1,8 @@
 """Lock-step RaceRecorder for frame-exact video and CSV telemetry logging.
 
 Saves `original.mp4`, `overlay.mp4`, and `commands.csv` (`time,frame,wheel,speed`)
-synchronized at the exact source frame rate, plus a one-click ZIP bundler.
+synchronized at the exact source frame rate, plus a self-contained `DEMO_SUMMARY.html`
+scorecard and one-click ZIP bundler.
 """
 
 from __future__ import annotations
@@ -38,12 +39,12 @@ class RaceRecorder:
         self.is_recording: bool = False
         self._frame_size: tuple[int, int] | None = None
         self._vision_times_ms: list[float] = []
-        self._inference_times_ms: list[float] = []
-        self._pilot_label: str = "RL-PPO"
+        self._pilot_label: str = "Unified Stanley + CBF"
         self._detected_frames: int = 0
         self._off_track_frames: int = 0
+        self._curb_violation_frames: int = 0
         self._max_lap_count: int = 0
-        self._write_queue: queue.Queue[tuple[np.ndarray, np.ndarray] | None] = queue.Queue()
+        self._write_queue: queue.Queue[tuple[np.ndarray, np.ndarray] | None] = queue.Queue(maxsize=120)
         self._writer_thread: threading.Thread | None = None
 
     def start(self, width: int, height: int, fps: float | None = None) -> None:
@@ -69,11 +70,11 @@ class RaceRecorder:
         self.frame_count = 0
         self.is_recording = True
         self._vision_times_ms = []
-        self._inference_times_ms = []
         self._detected_frames = 0
         self._off_track_frames = 0
+        self._curb_violation_frames = 0
         self._max_lap_count = 0
-        self._write_queue = queue.Queue()
+        self._write_queue = queue.Queue(maxsize=120)
         self._writer_thread = threading.Thread(target=self._writer_loop, daemon=True)
         self._writer_thread.start()
 
@@ -100,9 +101,9 @@ class RaceRecorder:
         vision_ms: float = 0.0,
         lane_detected: bool = True,
         off_track: bool = False,
+        curb_violation: bool = False,
         lap_count: int = 0,
-        inference_ms: float = 0.0,
-        pilot_label: str = "RL-PPO",
+        pilot_label: str = "Unified Stanley + CBF",
     ) -> None:
         """Write one synchronized frame + telemetry row."""
         h, w = original_frame.shape[:2]
@@ -122,38 +123,31 @@ class RaceRecorder:
 
         self._write_queue.put((original_frame.copy(), overlay_frame.copy()))
         self._csv_writer.writerow([f"{t:.4f}", self.frame_count, f"{wheel_clamped:.2f}", f"{speed_clamped:.2f}"])
-        if self._csv_file is not None:
-            self._csv_file.flush()
         self.frame_count += 1
+        if self._csv_file is not None and (self.frame_count % 25 == 0):
+            self._csv_file.flush()
         self._vision_times_ms.append(float(vision_ms))
-        if inference_ms > 0.0:
-            self._inference_times_ms.append(float(inference_ms))
         self._pilot_label = pilot_label
         if lane_detected:
             self._detected_frames += 1
         if off_track:
             self._off_track_frames += 1
+        if curb_violation:
+            self._curb_violation_frames += 1
         if lap_count > self._max_lap_count:
             self._max_lap_count = int(lap_count)
 
     def get_summary_stats(self) -> dict[str, Any]:
         """Compute run scorecard metrics and verify frame-exact synchronization."""
-        mean_ms = (
-            sum(self._vision_times_ms) / len(self._vision_times_ms)
-            if self._vision_times_ms
-            else 0.0
-        )
-        mean_inf_ms = (
-            sum(self._inference_times_ms) / len(self._inference_times_ms)
-            if self._inference_times_ms
-            else 0.0
-        )
-        lane_lock_pct = (
-            (100.0 * self._detected_frames / self.frame_count)
-            if self.frame_count > 0
-            else 0.0
-        )
+        mean_ms = sum(self._vision_times_ms) / len(self._vision_times_ms) if self._vision_times_ms else 0.0
+        p95_ms = float(np.percentile(self._vision_times_ms, 95)) if self._vision_times_ms else 0.0
+        lane_lock_pct = (100.0 * self._detected_frames / self.frame_count) if self.frame_count > 0 else 0.0
 
+        if self._csv_file is not None:
+            try:
+                self._csv_file.flush()
+            except OSError:
+                pass
         csv_rows = 0
         if self.csv_path.exists():
             try:
@@ -168,21 +162,23 @@ class RaceRecorder:
             and self.overlay_path.exists()
             and csv_rows == self.frame_count
         )
-        passed = self.frame_count > 0 and mean_ms < 20.0 and lane_lock_pct >= 80.0
-        verdict = (
-            "PASS — Verified Real-Time Tracking & Control"
-            if passed
-            else "CHECK — Review Run Metrics"
+        passed = (
+            self.frame_count > 0
+            and mean_ms < 20.0
+            and lane_lock_pct >= 85.0
+            and self._off_track_frames == 0
         )
+        verdict = "PASS — Verified Real-Time Tracking & Zero Off-Track" if passed else "CHECK — Review Run Metrics"
         return {
             "total_frames": self.frame_count,
             "csv_rows": csv_rows,
             "mean_vision_ms": round(mean_ms, 2),
-            "mean_inference_ms": round(mean_inf_ms, 2),
+            "p95_vision_ms": round(p95_ms, 2),
             "pilot_label": self._pilot_label,
             "lane_lock_pct": round(lane_lock_pct, 1),
             "completed_laps": self._max_lap_count,
             "off_track_frames": self._off_track_frames,
+            "curb_violation_frames": self._curb_violation_frames,
             "sync_verified": sync_verified,
             "passed": passed,
             "verdict": verdict,
@@ -208,28 +204,28 @@ class RaceRecorder:
 <title>Autonomous FPV RC Racer — Demo Summary Report</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #FAF7F2; color: #1F2937; margin: 0; padding: 32px; }}
-  .card {{ max-width: 820px; margin: 0 auto; background: #FFFDF9; border: 1.5px solid #E6DEC8; border-radius: 16px; padding: 28px 32px; box-shadow: 0 6px 24px rgba(120,102,74,0.08); }}
+  .card {{ max-width: 840px; margin: 0 auto; background: #FFFDF9; border: 1.5px solid #E6DEC8; border-radius: 16px; padding: 28px 32px; box-shadow: 0 6px 24px rgba(120,102,74,0.08); }}
   h1 {{ margin: 0 0 6px; font-size: 1.45rem; }}
   .sub {{ color: #57534E; font-size: 0.9rem; margin-bottom: 18px; }}
   .verdict {{ display: inline-block; padding: 8px 16px; border-radius: 999px; font-weight: 800; font-size: 0.95rem; background: {badge_bg}; color: {badge_fg}; margin-bottom: 22px; }}
   .grid {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; }}
   .kpi {{ background: #FAF7F2; border: 1px solid #E6DEC8; border-radius: 12px; padding: 14px 16px; }}
   .kpi-label {{ font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: #57534E; font-weight: 700; }}
-  .kpi-val {{ font-size: 1.4rem; font-weight: 800; margin-top: 4px; color: #1D4ED8; }}
+  .kpi-val {{ font-size: 1.35rem; font-weight: 800; margin-top: 4px; color: #1D4ED8; }}
   .sync {{ background: #FAF7F2; border: 1px solid #E6DEC8; border-radius: 12px; padding: 14px 16px; font-size: 0.92rem; }}
 </style>
 </head>
 <body>
   <div class="card">
     <h1>Autonomous FPV RC Racer — Demo Readiness Scorecard</h1>
-    <div class="sub">Generated {ts} &middot; Output: {self.output_dir.name} &middot; Pilot: {stats['pilot_label']} (Inference: {stats['mean_inference_ms']:.2f} ms)</div>
+    <div class="sub">Generated {ts} &middot; Output: {self.output_dir.name} &middot; Controller: {stats['pilot_label']}</div>
     <div class="verdict">{stats['verdict']}</div>
     <div class="grid">
       <div class="kpi"><div class="kpi-label">Total Frames</div><div class="kpi-val">{stats['total_frames']}</div></div>
-      <div class="kpi"><div class="kpi-label">Mean Vision Latency</div><div class="kpi-val">{stats['mean_vision_ms']:.2f} ms</div></div>
+      <div class="kpi"><div class="kpi-label">Vision (Mean / p95)</div><div class="kpi-val">{stats['mean_vision_ms']:.1f} / {stats['p95_vision_ms']:.1f} ms</div></div>
       <div class="kpi"><div class="kpi-label">Lane Lock Accuracy</div><div class="kpi-val">{stats['lane_lock_pct']:.1f}%</div></div>
       <div class="kpi"><div class="kpi-label">Completed Laps</div><div class="kpi-val">{stats['completed_laps']}</div></div>
-      <div class="kpi"><div class="kpi-label">Off-Track Frames</div><div class="kpi-val">{stats['off_track_frames']}</div></div>
+      <div class="kpi"><div class="kpi-label">Off-Track / Curb Hits</div><div class="kpi-val">{stats['off_track_frames']} / {stats['curb_violation_frames']}</div></div>
       <div class="kpi"><div class="kpi-label">Source FPS</div><div class="kpi-val">{self.fps:.1f}</div></div>
     </div>
     <div class="sync"><strong>Lock-Step Synchronization (original.mp4 == overlay.mp4 == commands.csv):</strong> {sync_label}</div>
