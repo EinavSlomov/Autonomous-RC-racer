@@ -352,15 +352,25 @@ class CorridorExtractor:
                 or (diag >= min_diag_edge and (touches_lr_edge or (touches_tb_edge and is_off_center) or is_off_center))
             )
             if is_curb:
-                solid_cands.append((lbl, abs(cx - cx_mid)))
+                solid_cands.append((lbl, abs(cx - cx_mid), bw, bh))
             else:
                 dash_count += 1
 
-        if len(solid_cands) == 1 and dash_count == 0 and solid_cands[0][1] < self.bev_w * 0.34:
-            return wall, 1
+        # Only treat a single solid component as a "single solid centerline (no curbs)"
+        # if it spans vertically (>= 58% of BEV height) and is clearly taller than wide —
+        # NEVER discard a horizontal/curved hairpin outer curb wall!
+        if len(solid_cands) == 1 and dash_count == 0:
+            _, dist_mid, bw_only, bh_only = solid_cands[0]
+            is_vertical_centerline = (
+                dist_mid < self.bev_w * 0.34
+                and bh_only >= int(self.bev_h * 0.58)
+                and bh_only > bw_only * 1.35
+            )
+            if is_vertical_centerline:
+                return wall, 1
 
         lut = np.zeros(num_cc, dtype=np.uint8)
-        for lbl, _ in solid_cands:
+        for lbl, _, _, _ in solid_cands:
             lut[lbl] = 255
         return lut[labels], dash_count
 

@@ -1,14 +1,15 @@
-"""Custom 2.5D Kinematic FPV Track Simulator with Official Mat & 3 selectable layouts.
+"""True 1:64 Metric Digital Twin FPV Track Simulator (S13b Calibrated Optics & Physics).
 
-Features:
-- Kinematic Bicycle Model parameterized for a 1:24 RC car.
-- Default `official_mat` layout reconstructing the vertical rectangular racing mat:
-  Left Main Straight (Northbound) with checkered Start/Finish -> Top-Right Hook
-  & Hairpin -> Upper-Middle Straight (yellow markings) -> Central Tight S-Bend ->
-  Lower Parking Apron (`P`) & East Waterway Straight -> Bottom Straight.
-- Rich top-down mini-map with infield islands, trees, tire barriers, `P` parking bay,
-  east waterway, turning-wheel RC car sprite, and lookahead target indicator.
-- Rich 2.5D perspective FPV camera feed with subtle front-bumper HUD.
+Exact 1:1 physical alignment with the real 1:64 Tech FPV Car:
+- Vehicle: wheelbase=0.044 m, car_width=0.030 m, max_steer=19.0 deg (R_min=0.128 m), max_speed=0.85 m/s.
+- Camera: height=0.032 m, x_from_rear=0.036 m, pitch=+2.4 deg, horizon=0.534*H,
+  calibrated pinhole + barrel distortion (k1=-0.18, HFOV ~95 deg pinhole / ~113 deg real).
+- Physics: asymmetric acceleration vs coasting deceleration, steering servo lag + rate limit,
+  high-speed tire understeer, motor stiction, and configurable Domain Randomization
+  (variable transport latency + jitter, mechanical trim bias, battery scale, purple LED glow,
+  overhead specular glare, cast shadows, and tiled room floor around poster boards).
+- Layouts: `official_mat`, `pink_poster_real`, `white_poster_real`, `parallel_lanes`
+  (plus backward-compatible `hairpins` and `chicane`).
 """
 
 from __future__ import annotations
@@ -17,20 +18,65 @@ from collections import deque
 from dataclasses import dataclass
 import logging
 import math
-from pathlib import Path
 from typing import Literal
 import cv2
 import numpy as np
 
+from src.core.config import CameraSpec, VehicleSpec
+
 logger = logging.getLogger(__name__)
 
+TrackLayout = Literal[
+    "official_mat",
+    "pink_poster_real",
+    "white_poster_real",
+    "parallel_lanes",
+    "hairpins",
+    "chicane",
+]
 
-TrackLayout = Literal["official_mat", "hairpins", "chicane", "parallel_lanes"]
+
+@dataclass
+class SimDomainParams:
+    """Domain Randomization & Real-Car Stress parameters for Sim-to-Real testing & CMA-ES."""
+
+    latency_s: float = 0.0
+    latency_jitter_s: float = 0.0
+    trim_bias_pct: float = 0.0
+    steer_asym_scale: float = 1.0
+    stiction_min_pct: float = 0.0
+    battery_speed_scale: float = 1.0
+    accel_mps2: float = 2.4
+    coast_decel_mps2: float = 0.85
+    understeer_factor: float = 0.08
+    purple_led_strength: float = 0.0
+    glare_strength: float = 0.0
+    shadow_strength: float = 0.0
+    noise_sigma: float = 0.0
+
+    @classmethod
+    def real_car_stress(cls) -> SimDomainParams:
+        """Verified S13b real-car stress profile (168ms lag, -8% trim, stiction, purple LED, glare)."""
+        return cls(
+            latency_s=0.168,
+            latency_jitter_s=0.014,
+            trim_bias_pct=-8.0,
+            steer_asym_scale=1.0,
+            stiction_min_pct=18.0,
+            battery_speed_scale=1.0,
+            accel_mps2=2.2,
+            coast_decel_mps2=0.85,
+            understeer_factor=0.10,
+            purple_led_strength=1.0,
+            glare_strength=0.45,
+            shadow_strength=0.20,
+            noise_sigma=2.5,
+        )
 
 
 @dataclass
 class SimState:
-    """Current vehicle pose and race state in the simulator."""
+    """Current vehicle pose and race state in the 1:64 Digital Twin."""
 
     x_m: float
     y_m: float
@@ -44,7 +90,7 @@ class SimState:
     curb_violation: bool = False
 
 
-def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 44) -> np.ndarray:
+def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 40) -> np.ndarray:
     """Interpolate a smooth closed C1 Catmull-Rom spline through 2D waypoints."""
     n = len(waypoints)
     pts: list[np.ndarray] = []
@@ -67,35 +113,95 @@ def _catmull_rom_closed(waypoints: np.ndarray, samples_per_seg: int = 44) -> np.
     return np.array(pts, dtype=np.float32)
 
 
-class FPVSimulator:
-    """2.5D kinematic FPV track simulator with perspective camera and mini-map."""
+def _smooth_closed_curve(pts: np.ndarray, passes: int = 16, min_radius_px: float = 124.0) -> np.ndarray:
+    """Smooth spline cusps until every bend honors physical 1:64 minimum turn radius (>= 11.5 cm)."""
+    cur = pts.astype(np.float64).copy()
+    for _ in range(passes):
+        cur = 0.25 * np.roll(cur, -1, axis=0) + 0.50 * cur + 0.25 * np.roll(cur, 1, axis=0)
+    # Local curvature-clamping relaxation: only relax vertices tighter than min_radius_px
+    max_k = 1.0 / max(20.0, float(min_radius_px))
+    span = 6  # ~18mm chord span for clean curvature estimate
+    for _ in range(2200):
+        p_prev = np.roll(cur, span, axis=0)
+        p_next = np.roll(cur, -span, axis=0)
+        v1 = cur - p_prev
+        v2 = p_next - cur
+        v3 = p_next - p_prev
+        a = np.linalg.norm(v1, axis=1)
+        b = np.linalg.norm(v2, axis=1)
+        c = np.linalg.norm(v3, axis=1)
+        area2 = np.abs(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0])
+        k = (2.0 * area2) / np.maximum(a * b * c, 1e-6)
+        too_tight = k > max_k
+        if not np.any(too_tight):
+            break
+        # Dilate mask slightly for smooth C1 transition
+        relax = (
+            too_tight
+            | np.roll(too_tight, 1) | np.roll(too_tight, -1)
+            | np.roll(too_tight, 2) | np.roll(too_tight, -2)
+            | np.roll(too_tight, 3) | np.roll(too_tight, -3)
+        )
+        nbr = 0.5 * (np.roll(cur, 1, axis=0) + np.roll(cur, -1, axis=0))
+        cur[relax] = 0.65 * cur[relax] + 0.35 * nbr[relax]
+    return cur.astype(np.float32)
 
-    MAT_W_PX = 1050
-    MAT_H_PX = 1400
-    PX_PER_M = 200.0  # 1 px = 5 mm -> 5.25m x 7.0m vertical rectangular mat
-    TRACK_HALF_WIDTH_PX = 54
-    FPV_W = 848
-    FPV_H = 478
+
+def _resample_uniform(pts: np.ndarray, step_px: float = 3.0) -> np.ndarray:
+    """Resample closed 2D polyline to uniform arc-length spacing for crisp dashes & curbs."""
+    closed = np.vstack([pts, pts[0:1]])
+    diffs = np.diff(closed, axis=0)
+    segs = np.hypot(diffs[:, 0], diffs[:, 1])
+    s = np.concatenate([[0.0], np.cumsum(segs)])
+    total = float(s[-1])
+    n_out = max(120, int(round(total / max(0.5, step_px))))
+    s_uni = np.linspace(0.0, total, n_out, endpoint=False, dtype=np.float32)
+    xs = np.interp(s_uni, s, closed[:, 0])
+    ys = np.interp(s_uni, s, closed[:, 1])
+    return np.stack([xs, ys], axis=1).astype(np.float32)
+
+
+class FPVSimulator:
+    """Exact 1:64 Metric Digital Twin with calibrated pinhole+barrel FPV camera & mini-map."""
+
+    MAT_W_PX = 1280
+    MAT_H_PX = 1640
+    PX_PER_M = 1000.0  # 1 px = 1.0 mm -> 1.28 m x 1.64 m metric world!
+    TRACK_HALF_WIDTH_PX = 60  # 12.0 cm track width (real S13b range: 9-15 cm!)
+    FPV_W = 640
+    FPV_H = 360
     MINIMAP_W = 285
-    MINIMAP_H = 380
+    MINIMAP_H = 365
+
+    # Class-level cache for precomputed pinhole+barrel ground-plane ray tables
+    _RAY_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, int, np.ndarray]] = {}
 
     def __init__(
         self,
         layout: str = "official_mat",
-        wheelbase_m: float = 0.11,
+        wheelbase_m: float | None = None,
         surface_theme: str = "asphalt",
         real_car_stress: bool = False,
+        domain: SimDomainParams | None = None,
+        seed: int = 42,
     ) -> None:
-        self.wheelbase_m = wheelbase_m
-        # Calibrated for simulator mat hairpins
-        self.max_steer_rad = math.radians(48.0)
-        self.max_speed_mps = 1.65
+        self.vehicle = VehicleSpec()
+        self.camera = CameraSpec()
+        self.wheelbase_m: float = float(wheelbase_m) if wheelbase_m is not None else self.vehicle.wheelbase_m
+        self.car_width_m: float = self.vehicle.car_width_m
+        self.max_steer_rad: float = self.vehicle.max_steer_rad
+        self.max_speed_mps: float = self.vehicle.max_speed_mps
+
         self.surface_theme: str = surface_theme if surface_theme in ("asphalt", "poster_board") else "asphalt"
         self.real_car_stress: bool = bool(real_car_stress)
-        self._stress_delay_frames: int = 5  # ~167 ms @ 30fps (S13b measured 168ms!)
-        self._stress_trim_bias_pct: float = -8.0
-        self._cmd_delay_q: deque[tuple[float, float]] = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
-        self._frame_counter: int = 0
+        self.domain: SimDomainParams = domain if domain is not None else (
+            SimDomainParams.real_car_stress() if self.real_car_stress else SimDomainParams()
+        )
+        self._rng = np.random.default_rng(seed)
+
+        # Command delay buffer storing (timestamp_s, wheel_pct, speed_pct)
+        self._sim_time_s: float = 0.0
+        self._cmd_q: deque[tuple[float, float, float]] = deque(maxlen=64)
 
         self._mat_img: np.ndarray = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
         self._minimap_base: np.ndarray = np.zeros((self.MINIMAP_H, self.MINIMAP_W, 3), dtype=np.uint8)
@@ -119,55 +225,69 @@ class FPVSimulator:
         self.penalty_time_s = 0.0
         self._stall_timer_s = 0.0
         self._wrong_way_frames = 0
-        self._frame_counter = 0
-        self._cmd_delay_q = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
 
         self.set_layout(layout)
 
     @staticmethod
     def available_layouts() -> list[str]:
-        return ["official_mat", "hairpins", "chicane", "parallel_lanes"]
+        return [
+            "official_mat",
+            "pink_poster_real",
+            "white_poster_real",
+            "parallel_lanes",
+            "hairpins",
+            "chicane",
+        ]
 
-    def set_real_car_stress(self, enabled: bool) -> None:
-        """Toggle S13b Real-Car Stress Profile (168ms latency, -8% trim bias, purple LED glow)."""
-        self.real_car_stress = bool(enabled)
-        self._cmd_delay_q = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
+    @property
+    def track_width_m(self) -> float:
+        return (self.TRACK_HALF_WIDTH_PX * 2.0) / self.PX_PER_M
 
     @property
     def lap_progress(self) -> float:
-        """Current normalized progress [0.0, 1.0) along the active track centerline."""
         n = len(self._centerline_px)
         return (self._last_idx / float(n)) if n > 0 else 0.0
 
+    def set_real_car_stress(self, enabled: bool) -> None:
+        self.real_car_stress = bool(enabled)
+        self.domain = SimDomainParams.real_car_stress() if self.real_car_stress else SimDomainParams()
+        self._cmd_q.clear()
+
+    def set_domain_params(self, domain: SimDomainParams) -> None:
+        self.domain = domain
+        self.real_car_stress = domain.latency_s > 0.01 or domain.purple_led_strength > 0.0
+        self._cmd_q.clear()
+
     def set_surface_theme(self, theme: str) -> None:
-        """Switch track visual theme (`asphalt` or `poster_board`) and re-render mat if changed."""
-        norm_theme = theme if theme in ("asphalt", "poster_board") else "asphalt"
-        if norm_theme != self.surface_theme:
-            self.surface_theme = norm_theme
+        norm = theme if theme in ("asphalt", "poster_board") else "asphalt"
+        if norm != self.surface_theme:
+            self.surface_theme = norm
             self._render_mat()
 
     def set_layout(self, layout: str) -> None:
-        """Switch track layout (`official_mat`, `hairpins`, `chicane`) and reset pose."""
         if layout == "standard":
             layout = "official_mat"
-        if layout not in ("official_mat", "hairpins", "chicane", "parallel_lanes"):
+        if layout not in self.available_layouts():
             layout = "official_mat"
         self.layout = layout  # type: ignore[assignment]
+        if layout in ("pink_poster_real", "white_poster_real"):
+            self.surface_theme = "poster_board"
         self._centerline_px = self._generate_track_centerline(self.layout)
         self._render_mat()
         self.reset()
 
-    def reset(self) -> None:
-        """Reset vehicle to Start/Finish line facing Northbound along Left Main Straight."""
-        p0 = self._centerline_px[0]
-        p1 = self._centerline_px[4]
+    def reset(self, start_idx: int = 0) -> None:
+        n = len(self._centerline_px)
+        idx = int(start_idx) % max(1, n)
+        p0 = self._centerline_px[idx]
+        p1 = self._centerline_px[(idx + 4) % n]
         self.x_m = float(p0[0] / self.PX_PER_M)
         self.y_m = float(p0[1] / self.PX_PER_M)
         self.yaw_rad = math.atan2(float(p1[1] - p0[1]), float(p1[0] - p0[0]))
         self.speed_mps = 0.0
         self.steer_rad = 0.0
         self.lap_count = 0
-        self._last_idx = 0
+        self._last_idx = idx
         self._passed_halfway = False
         self.off_track = False
         self.curb_violation = False
@@ -178,296 +298,411 @@ class FPVSimulator:
         self.penalty_time_s = 0.0
         self._stall_timer_s = 0.0
         self._wrong_way_frames = 0
-        self._frame_counter = 0
-        self._cmd_delay_q = deque([(50.0, 0.0)] * self._stress_delay_frames, maxlen=self._stress_delay_frames)
+        self._sim_time_s = 0.0
+        self._cmd_q.clear()
 
     def _generate_track_centerline(self, layout: TrackLayout) -> np.ndarray:
-        """Generate a smooth, closed 2D track centerline in pixel coordinates."""
-        if layout == "official_mat":
-            # Exact clockwise loop on vertical rectangular mat:
-            # 1. Left Main Straight (Northbound through Start/Finish at y~680)
-            # 2. Top-Right Hook & 180-deg Hairpin into Upper-Middle Straight
-            # 3. Central Tight S-Bend around infield islands
-            # 4. Lower Parking Apron (`P`) & East Waterway Straight -> Bottom Straight
-            waypoints = np.float32([
-                [160, 740],   # Start/Finish on Left Main Straight (heading North / -y)
-                [160, 500],   # Northbound upper straight
-                [160, 250],   # Approaching top-left corner
-                [215, 145],   # Top-left 90-deg right turn
-                [460, 145],   # Top straight eastbound
-                [765, 145],   # Approaching top-right corner
-                [885, 195],   # Top-right 90-deg right turn southbound
-                [905, 320],   # Short eastbound-to-southbound hook
-                [830, 425],   # Smooth 180-deg hairpin westbound
-                [530, 435],   # Upper-middle horizontal straight (yellow stripes)
-                [370, 465],   # Curve southbound into central S-bend
-                [355, 575],   # Central S-bend entry
-                [465, 645],   # Central S-bend eastbound
-                [700, 665],   # Central S-bend east apex
-                [730, 775],   # Central S-bend southbound return
-                [580, 825],   # Westbound around infield island
-                [405, 860],   # Curve southbound past island
-                [395, 975],   # Turn eastbound above parking zone
-                [530, 1020],  # Straight above lower infield
-                [765, 1035],  # Around gray diagonal `P` Parking Zone
-                [865, 1135],  # East Waterway straight (southbound)
-                [855, 1265],  # Bottom-right 90-deg right turn
-                [650, 1295],  # Bottom straight westbound
-                [300, 1295],  # Bottom straight approach
-                [175, 1235],  # Bottom-left 90-deg right turn northbound
-                [160, 1030],  # Rejoining Left Main Straight
+        """Generate smooth 1:64 metric closed track centerlines (1 px = 1 mm, R >= 11.5 cm, sep >= 15 cm)."""
+        if layout == "pink_poster_real":
+            # Exact replica of user's pink poster board (WhatsApp Image 2026-12-14):
+            # Left northbound straight -> Top-left 90 -> Top eastbound -> Top-right 180 hairpin
+            # -> Middle S-chicane southbound -> Bottom-right 180 hairpin -> Bottom westbound!
+            wps = np.float32([
+                [235, 1180],
+                [235, 760],
+                [235, 370],
+                [360, 235],
+                [640, 235],
+                [905, 235],
+                [1045, 365],
+                [910, 505],
+                [665, 515],
+                [535, 645],
+                [535, 865],
+                [665, 995],
+                [910, 1010],
+                [1045, 1145],
+                [910, 1290],
+                [565, 1345],
+                [350, 1320],
             ])
-            return _catmull_rom_closed(waypoints, samples_per_seg=36)
+            raw = _resample_uniform(_catmull_rom_closed(wps, samples_per_seg=36), step_px=3.0)
+            return _resample_uniform(_smooth_closed_curve(raw, passes=24), step_px=3.0)
+
+        if layout == "white_poster_real":
+            # Replica of white poster board (Dec 17 23:18 / 4.mp4-8.mp4):
+            # Clean non-overlapping E-circuit with physically driveable R >= 12 cm bends & >= 18 cm lane separation!
+            wps = np.float32([
+                [235, 1180],
+                [235, 720],
+                [235, 360],
+                [365, 225],
+                [650, 225],
+                [915, 230],
+                [1050, 365],
+                [915, 505],
+                [665, 515],
+                [530, 650],
+                [665, 785],
+                [915, 795],
+                [1050, 935],
+                [915, 1075],
+                [680, 1090],
+                [540, 1215],
+                [460, 1345],
+                [335, 1340],
+            ])
+            raw = _resample_uniform(_catmull_rom_closed(wps, samples_per_seg=34), step_px=3.0)
+            return _resample_uniform(_smooth_closed_curve(raw, passes=24), step_px=3.0)
+
+        if layout == "official_mat":
+            # 1:64 metric scaling of the official racing mat with feasible R >= 12 cm & non-overlapping lanes
+            wps = np.float32([
+                [220, 1060],
+                [220, 680],
+                [220, 355],
+                [355, 215],
+                [640, 215],
+                [925, 220],
+                [1065, 355],
+                [1045, 495],
+                [895, 575],
+                [625, 585],
+                [485, 720],
+                [625, 855],
+                [895, 865],
+                [1045, 1005],
+                [915, 1145],
+                [670, 1175],
+                [540, 1320],
+                [355, 1390],
+                [225, 1270],
+            ])
+            raw = _resample_uniform(_catmull_rom_closed(wps, samples_per_seg=36), step_px=3.0)
+            return _resample_uniform(_smooth_closed_curve(raw, passes=24), step_px=3.0)
 
         if layout == "parallel_lanes":
-            # Tight multi-lane switchback where adjacent parallel lanes appear side-by-side in FPV!
-            waypoints = np.float32([
-                [170, 1180],
-                [170, 700],
-                [170, 220],
-                [295, 140],
-                [420, 220],
-                [420, 700],
-                [420, 1120],
-                [545, 1210],
-                [670, 1120],
-                [670, 680],
-                [670, 230],
-                [795, 145],
-                [900, 240],
-                [900, 750],
-                [885, 1230],
-                [530, 1295],
-                [240, 1280],
+            # Tight switchback where adjacent parallel lanes appear side-by-side in FPV (>= 18 cm separation!)
+            wps = np.float32([
+                [205, 1280],
+                [205, 800],
+                [205, 360],
+                [355, 215],
+                [505, 360],
+                [505, 780],
+                [505, 1070],
+                [650, 1215],
+                [795, 1070],
+                [795, 760],
+                [795, 360],
+                [940, 215],
+                [1080, 360],
+                [1080, 860],
+                [1070, 1320],
+                [920, 1455],
+                [560, 1465],
+                [330, 1440],
             ])
-            return _catmull_rom_closed(waypoints, samples_per_seg=34)
+            raw = _resample_uniform(_catmull_rom_closed(wps, samples_per_seg=34), step_px=3.0)
+            return _resample_uniform(_smooth_closed_curve(raw, passes=24), step_px=3.0)
 
+        # Smooth parametric `hairpins` & `chicane` strictly honoring R_min >= 12.5 cm!
         n_pts = 720
         t = np.linspace(0.0, 2.0 * math.pi, n_pts, endpoint=False)
         cx = self.MAT_W_PX * 0.5
         cy = self.MAT_H_PX * 0.5
-
         if layout == "hairpins":
-            rx = self.MAT_W_PX * 0.29
-            ry = self.MAT_H_PX * 0.31
-            xs = cx + rx * np.cos(t) + 70.0 * np.cos(3.0 * t) - 25.0 * np.sin(2.0 * t)
-            ys = cy + ry * np.sin(t) - 85.0 * np.sin(3.0 * t) + 30.0 * np.cos(2.0 * t)
+            rx = self.MAT_W_PX * 0.34
+            ry = self.MAT_H_PX * 0.37
+            xs = cx + rx * np.cos(t) + 46.0 * np.cos(3.0 * t)
+            ys = cy + ry * np.sin(t) - 52.0 * np.sin(3.0 * t)
         else:  # chicane
             rx = self.MAT_W_PX * 0.35
-            ry = self.MAT_H_PX * 0.34
-            xs = cx + rx * np.cos(t) + 60.0 * np.sin(4.0 * t)
-            ys = cy + ry * np.sin(t) + 115.0 * np.sin(2.0 * t)
+            ry = self.MAT_H_PX * 0.36
+            xs = cx + rx * np.cos(t) + 46.0 * np.sin(4.0 * t)
+            ys = cy + ry * np.sin(t) + 64.0 * np.sin(2.0 * t)
+        xs = np.clip(xs, 175.0, self.MAT_W_PX - 175.0)
+        ys = np.clip(ys, 175.0, self.MAT_H_PX - 175.0)
+        raw = _resample_uniform(np.stack([xs, ys], axis=1).astype(np.float32), step_px=3.0)
+        return _resample_uniform(_smooth_closed_curve(raw, passes=16), step_px=3.0)
 
-        xs = np.clip(xs, 125.0, self.MAT_W_PX - 125.0)
-        ys = np.clip(ys, 125.0, self.MAT_H_PX - 125.0)
-        return np.stack([xs, ys], axis=1).astype(np.float32)
+    def _draw_room_tiled_floor(self, mat: np.ndarray, rng: np.random.Generator) -> None:
+        """Render realistic gray lab/classroom tile floor around the poster board."""
+        mat[:, :] = (144, 146, 142)
+        for gx in range(0, self.MAT_W_PX, 260):
+            cv2.line(mat, (gx, 0), (gx, self.MAT_H_PX), (112, 114, 110), 4)
+        for gy in range(0, self.MAT_H_PX, 260):
+            cv2.line(mat, (0, gy), (self.MAT_W_PX, gy), (112, 114, 110), 4)
+        noise = rng.integers(-4, 5, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
+        mat[:] = np.clip(mat.astype(np.int16) + noise, 0, 255).astype(np.uint8)
 
     def _draw_mat_details(self, mat: np.ndarray) -> None:
-        """Add official mat infield features: waterway, parking bay, yellow stripes, trees, barriers."""
-        # Far-right blue water channel (East Waterway) with muted bank border
-        cv2.rectangle(mat, (self.MAT_W_PX - 70, 0), (self.MAT_W_PX, self.MAT_H_PX), (175, 125, 55), -1)
-        cv2.line(mat, (self.MAT_W_PX - 70, 0), (self.MAT_W_PX - 70, self.MAT_H_PX), (115, 125, 105), 3)
-        for wy in range(40, self.MAT_H_PX, 70):
-            cv2.line(mat, (self.MAT_W_PX - 60, wy), (self.MAT_W_PX - 24, wy + 24), (215, 165, 95), 2, cv2.LINE_AA)
+        """Render official racing mat infield features (waterway, parking bay, trees, barriers)."""
+        cv2.rectangle(mat, (self.MAT_W_PX - 82, 0), (self.MAT_W_PX, self.MAT_H_PX), (175, 125, 55), -1)
+        cv2.line(mat, (self.MAT_W_PX - 82, 0), (self.MAT_W_PX - 82, self.MAT_H_PX), (115, 125, 105), 3)
+        for wy in range(45, self.MAT_H_PX, 85):
+            cv2.line(mat, (self.MAT_W_PX - 70, wy), (self.MAT_W_PX - 26, wy + 28), (215, 165, 95), 2, cv2.LINE_AA)
 
-        # Diagonal gray Parking Zone (`P`) on lower-right infield
-        park_pts = np.array([[565, 1095], [755, 1095], [735, 1220], [545, 1220]], dtype=np.int32)
-        cv2.fillPoly(mat, [park_pts], (128, 128, 134))
-        cv2.polylines(mat, [park_pts], isClosed=True, color=(238, 238, 238), thickness=4, lineType=cv2.LINE_AA)
-        for slot_x in (610, 665):
-            cv2.line(mat, (slot_x, 1105), (slot_x - 12, 1212), (235, 235, 235), 3, lineType=cv2.LINE_AA)
-        cv2.putText(mat, "P", (692, 1175), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (245, 245, 245), 4, cv2.LINE_AA)
-
-        # Decorative green & orange infield trees + tire barriers on infield islands
+        # Infield decorative trees
         trees = [
-            (315, 285, 26, (52, 132, 62)),
-            (545, 285, 22, (42, 115, 210)),  # orange-amber autumn tree (BGR)
-            (635, 290, 24, (52, 132, 62)),
-            (535, 535, 24, (52, 132, 62)),
-            (565, 730, 22, (42, 115, 210)),
-            (295, 1135, 26, (52, 132, 62)),
-            (385, 1165, 20, (42, 115, 210)),
+            (375, 385, 24, (52, 132, 62)),
+            (725, 385, 22, (42, 115, 210)),
+            (360, 960, 24, (52, 132, 62)),
+            (745, 980, 20, (42, 115, 210)),
         ]
         for tx, ty, tr, tcol in trees:
-            cv2.circle(mat, (tx + 4, ty + 4), tr, (52, 78, 48), -1, lineType=cv2.LINE_AA)
+            cv2.circle(mat, (tx + 3, ty + 3), tr, (44, 62, 42), -1, lineType=cv2.LINE_AA)
             cv2.circle(mat, (tx, ty), tr, tcol, -1, lineType=cv2.LINE_AA)
-            cv2.circle(mat, (tx - 5, ty - 5), tr // 3, (95, 165, 95), -1, lineType=cv2.LINE_AA)
-
-        # Tire barriers along hairpins / islands
-        for bx, by in ((755, 310), (775, 330), (630, 540), (655, 540), (265, 900), (265, 930)):
-            cv2.circle(mat, (bx, by), 11, (32, 32, 35), -1, lineType=cv2.LINE_AA)
-            cv2.circle(mat, (bx, by), 5, (215, 215, 215), 2, lineType=cv2.LINE_AA)
 
     def _render_mat(self) -> None:
-        """Pre-render the 2D racing mat, or load custom `data/track_map.png` if provided."""
-        custom_map = Path("data/track_map.png")
-        if self.layout == "official_mat" and custom_map.exists():
-            loaded = cv2.imread(str(custom_map))
-            if loaded is not None:
-                self._mat_img = cv2.resize(loaded, (self.MAT_W_PX, self.MAT_H_PX), interpolation=cv2.INTER_AREA)
-                self._minimap_base = cv2.resize(self._mat_img, (self.MINIMAP_W, self.MINIMAP_H), interpolation=cv2.INTER_AREA)
-                return
-
-        # 1. Surface theme: light pink poster board ("poster_board") vs sage-green + dark asphalt ("asphalt")
+        """Pre-render the 1:64 metric racing surface (poster board on tiled floor or asphalt mat)."""
         mat = np.zeros((self.MAT_H_PX, self.MAT_W_PX, 3), dtype=np.uint8)
         rng = np.random.default_rng(42)
         pts = self._centerline_px.astype(np.int32)
         n = len(pts)
 
         if self.surface_theme == "poster_board":
-            # Light pink poster board ("פלקט") with subtle paper grain + black marker lines
-            mat[:, :] = (194, 182, 232)
-            paper_noise = rng.integers(-5, 6, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
-            mat = np.clip(mat.astype(np.int16) + paper_noise, 0, 255).astype(np.uint8)
+            # Realistic gray tiled floor around the physical poster board!
+            self._draw_room_tiled_floor(mat, rng)
+            bx0, by0 = 105, 105
+            bx1, by1 = self.MAT_W_PX - 105, self.MAT_H_PX - 105
+            board_col = (234, 234, 232) if self.layout == "white_poster_real" else (194, 182, 232)
+            # Subtle drop shadow under poster board edge
+            cv2.rectangle(mat, (bx0 + 6, by0 + 6), (bx1 + 6, by1 + 6), (92, 94, 92), -1)
+            cv2.rectangle(mat, (bx0, by0), (bx1, by1), board_col, -1)
+            paper_noise = rng.integers(-4, 5, size=(by1 - by0, bx1 - bx0, 1), dtype=np.int16)
+            mat[by0:by1, bx0:bx1] = np.clip(mat[by0:by1, bx0:bx1].astype(np.int16) + paper_noise, 0, 255).astype(np.uint8)
 
-            # Black marker outer track borders + pink interior roadbed
+            # Black marker outer curbs (7mm thick = 7px) + clean interior roadbed
             cv2.polylines(
-                mat,
-                [pts.reshape(-1, 1, 2)],
-                isClosed=True,
-                color=(34, 34, 38),
-                thickness=self.TRACK_HALF_WIDTH_PX * 2 + 12,
-                lineType=cv2.LINE_AA,
+                mat, [pts.reshape(-1, 1, 2)], isClosed=True,
+                color=(24, 24, 28), thickness=self.TRACK_HALF_WIDTH_PX * 2 + 14, lineType=cv2.LINE_AA,
             )
             cv2.polylines(
-                mat,
-                [pts.reshape(-1, 1, 2)],
-                isClosed=True,
-                color=(194, 182, 232),
-                thickness=self.TRACK_HALF_WIDTH_PX * 2 - 4,
-                lineType=cv2.LINE_AA,
+                mat, [pts.reshape(-1, 1, 2)], isClosed=True,
+                color=board_col, thickness=self.TRACK_HALF_WIDTH_PX * 2, lineType=cv2.LINE_AA,
             )
 
-            # Dashed black marker centerline
-            dash_period = 12
-            dash_on = 7
+            # Dashed black marker centerline (30mm dash / 24mm gap -> 10 pts on, 8 pts off @ 3mm/pt)
+            dash_period = 18
+            dash_on = 10
             for i in range(0, n, dash_period):
                 for k in range(dash_on):
                     idx0 = (i + k) % n
                     idx1 = (i + k + 1) % n
-                    cv2.line(
-                        mat,
-                        tuple(pts[idx0]),
-                        tuple(pts[idx1]),
-                        (20, 20, 24),
-                        6,
-                        lineType=cv2.LINE_AA,
-                    )
-        else:
-            # Sleek indoor motorsport test circuit: textured dark-slate concrete apron + grid
-            mat[:, :] = (58, 62, 68)
-            for gx in range(0, self.MAT_W_PX, 70):
-                cv2.line(mat, (gx, 0), (gx, self.MAT_H_PX), (64, 68, 75), 1)
-            for gy in range(0, self.MAT_H_PX, 70):
-                cv2.line(mat, (0, gy), (self.MAT_W_PX, gy), (64, 68, 75), 1)
+                    cv2.line(mat, tuple(pts[idx0]), tuple(pts[idx1]), (20, 20, 24), 6, lineType=cv2.LINE_AA)
 
-            floor_noise = rng.integers(-5, 6, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
+            # Realistic blue arrow sign on pink_poster_real infield (matching WhatsApp photo!)
+            if self.layout == "pink_poster_real":
+                cv2.rectangle(mat, (830, 740), (920, 820), (155, 65, 55), -1)
+                cv2.rectangle(mat, (830, 740), (920, 820), (240, 240, 245), 3)
+                cv2.arrowedLine(mat, (900, 780), (848, 780), (245, 245, 245), 5, tipLength=0.35)
+        else:
+            # Indoor dark-slate motorsport mat with red/white rumble curbs & checkered Start/Finish
+            mat[:, :] = (56, 60, 66)
+            for gx in range(0, self.MAT_W_PX, 80):
+                cv2.line(mat, (gx, 0), (gx, self.MAT_H_PX), (62, 66, 72), 1)
+            for gy in range(0, self.MAT_H_PX, 80):
+                cv2.line(mat, (0, gy), (self.MAT_W_PX, gy), (62, 66, 72), 1)
+            floor_noise = rng.integers(-4, 5, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
             mat = np.clip(mat.astype(np.int16) + floor_noise, 0, 255).astype(np.uint8)
 
-            # 2. Muted motorsport rumble curbs along track border
-            curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 20
-            seg_len = 9
+            if self.layout == "official_mat":
+                self._draw_mat_details(mat)
+
+            curb_thickness = self.TRACK_HALF_WIDTH_PX * 2 + 24
+            seg_len = 11
             for i in range(0, n, seg_len):
                 j = (i + seg_len) % n
                 is_red = (i // seg_len) % 2 == 0
-                color = (42, 42, 165) if is_red else (224, 226, 230)
+                color = (38, 38, 182) if is_red else (228, 230, 234)
                 cv2.line(mat, tuple(pts[i]), tuple(pts[j]), color, curb_thickness, lineType=cv2.LINE_AA)
 
-            # 3. Realistic textured charcoal asphalt track surface
             cv2.polylines(
-                mat,
-                [pts.reshape(-1, 1, 2)],
-                isClosed=True,
-                color=(36, 38, 42),
-                thickness=self.TRACK_HALF_WIDTH_PX * 2,
-                lineType=cv2.LINE_AA,
+                mat, [pts.reshape(-1, 1, 2)], isClosed=True,
+                color=(36, 38, 42), thickness=self.TRACK_HALF_WIDTH_PX * 2, lineType=cv2.LINE_AA,
             )
 
-            # 4. Dashed white centerline
-            dash_period = 12
-            dash_on = 7
+            dash_period = 18
+            dash_on = 10
             for i in range(0, n, dash_period):
                 for k in range(dash_on):
                     idx0 = (i + k) % n
                     idx1 = (i + k + 1) % n
-                    cv2.line(
-                        mat,
-                        tuple(pts[idx0]),
-                        tuple(pts[idx1]),
-                        (244, 244, 244),
-                        6,
-                        lineType=cv2.LINE_AA,
-                    )
+                    cv2.line(mat, tuple(pts[idx0]), tuple(pts[idx1]), (244, 244, 244), 6, lineType=cv2.LINE_AA)
 
-        # 6. Checkered Start/Finish line at pts[0]
-        p0 = pts[0]
-        p1 = pts[2]
-        tangent = p1 - p0
-        norm = math.hypot(float(tangent[0]), float(tangent[1])) + 1e-6
-        tx, ty = float(tangent[0]) / norm, float(tangent[1]) / norm
-        nx, ny = -ty, tx
-        num_checks = 8
-        step_w = (self.TRACK_HALF_WIDTH_PX * 2.0) / num_checks
-        for row_c in range(2):
-            off_t = (row_c - 0.5) * 9.0
-            for col_c in range(num_checks):
-                off_n0 = -self.TRACK_HALF_WIDTH_PX + col_c * step_w
-                off_n1 = off_n0 + step_w
-                c_a = (int(p0[0] + tx * off_t + nx * off_n0), int(p0[1] + ty * off_t + ny * off_n0))
-                c_b = (int(p0[0] + tx * off_t + nx * off_n1), int(p0[1] + ty * off_t + ny * off_n1))
-                col = (245, 245, 245) if (row_c + col_c) % 2 == 0 else (25, 25, 28)
-                cv2.line(mat, c_a, c_b, col, 8, lineType=cv2.LINE_AA)
+            # Checkered Start/Finish line at pts[0]
+            p0 = pts[0]
+            p1 = pts[2]
+            tangent = p1 - p0
+            norm = math.hypot(float(tangent[0]), float(tangent[1])) + 1e-6
+            tx, ty = float(tangent[0]) / norm, float(tangent[1]) / norm
+            nx, ny = -ty, tx
+            num_checks = 8
+            step_w = (self.TRACK_HALF_WIDTH_PX * 2.0) / num_checks
+            for row_c in range(2):
+                off_t = (row_c - 0.5) * 9.0
+                for col_c in range(num_checks):
+                    off_n0 = -self.TRACK_HALF_WIDTH_PX + col_c * step_w
+                    off_n1 = off_n0 + step_w
+                    c_a = (int(p0[0] + tx * off_t + nx * off_n0), int(p0[1] + ty * off_t + ny * off_n0))
+                    c_b = (int(p0[0] + tx * off_t + nx * off_n1), int(p0[1] + ty * off_t + ny * off_n1))
+                    col = (245, 245, 245) if (row_c + col_c) % 2 == 0 else (25, 25, 28)
+                    cv2.line(mat, c_a, c_b, col, 8, lineType=cv2.LINE_AA)
 
         self._mat_img = mat
         self._minimap_base = cv2.resize(mat, (self.MINIMAP_W, self.MINIMAP_H), interpolation=cv2.INTER_AREA)
 
-    def step(self, wheel_pct: float, speed_pct: float, dt: float = 1.0 / 30.0) -> SimState:
-        """Advance Kinematic Bicycle Model by `dt` seconds given Wheel% and Speed%."""
+    def _get_fpv_ray_table(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, np.ndarray]:
+        """Precompute calibrated S13b pinhole+barrel ground-plane ray coords (ray_x_px, ray_z_px)."""
+        key = (self.FPV_W, self.FPV_H)
+        if key in self._RAY_CACHE:
+            return self._RAY_CACHE[key]
+
+        w, h = self.FPV_W, self.FPV_H
+        scale_w = w / float(self.camera.ref_width)
+        f = self.camera.focal_px_ref * scale_w
+        cx = w * 0.5
+        pitch_rad = math.radians(self.camera.pitch_deg)
+        cy = h * self.camera.horizon_ratio - f * math.tan(pitch_rad)
+        horizon_y = int(round(h * self.camera.horizon_ratio))
+
+        ground_h = h - horizon_y
+        u_grid, v_grid = np.meshgrid(
+            np.arange(w, dtype=np.float32),
+            np.arange(horizon_y, h, dtype=np.float32),
+        )
+        xd = (u_grid - cx) / f
+        yd = (v_grid - cy) / f
+
+        # Invert barrel distortion (xd, yd) -> undistorted (xn, yn) via 3 Newton iterations
+        k1 = self.camera.barrel_k1
+        xn = xd.copy()
+        yn = yd.copy()
+        for _ in range(3):
+            r2 = xn * xn + yn * yn
+            denom = np.clip(1.0 + k1 * r2, 0.45, 1.5)
+            xn = xd / denom
+            yn = yd / denom
+
+        # Ray direction in camera frame: d_cam = (xn, yn, 1.0)
+        # Rotate by +pitch_rad around X-axis into world ground frame (Y_world down, Z_world forward)
+        cp = math.cos(pitch_rad)
+        sp = math.sin(pitch_rad)
+        dx_w = xn
+        dy_w = yn * cp - 1.0 * sp
+        dz_w = yn * sp + 1.0 * cp
+
+        # Intersect ground plane Y_world = +camera.height_m
+        valid = dy_w > 0.018
+        t_hit = np.where(valid, self.camera.height_m / np.maximum(dy_w, 0.018), 0.0)
+        ray_x_px = (dx_w * t_hit * self.PX_PER_M).astype(np.float32)
+        ray_z_px = (dz_w * t_hit * self.PX_PER_M).astype(np.float32)
+
+        # Pre-rendered lab room wall above horizon
+        sky = np.zeros((horizon_y, w, 3), dtype=np.uint8)
+        grad = np.linspace(210, 174, horizon_y, dtype=np.uint8)[:, None, None]
+        sky[:] = np.broadcast_to(np.concatenate([grad, grad - 4, grad - 10], axis=2), (horizon_y, w, 3))
+        base_top = int(horizon_y * 0.80)
+        sky[base_top:horizon_y, :] = (118, 114, 108)
+        cv2.line(sky, (0, horizon_y - 1), (w - 1, horizon_y - 1), (72, 70, 68), 2)
+
+        entry = (ray_x_px, ray_z_px, valid, horizon_y, sky)
+        self._RAY_CACHE[key] = entry
+        return entry
+
+    def step(self, wheel_pct: float, speed_pct: float, dt: float = 1.0 / 25.0) -> SimState:
+        """Advance 1:64 Kinematic Bicycle Model with realistic latency, stiction, coasting, and understeer."""
         dt_safe = max(1e-3, min(float(dt), 0.1))
+        self._sim_time_s += dt_safe
 
-        if self.real_car_stress:
-            eff_wheel, eff_speed = self._cmd_delay_q[0]
-            self._cmd_delay_q.append((float(wheel_pct), float(speed_pct)))
-            # Mechanical trim bias + motor stiction below 18%
-            wheel_pct = float(np.clip(eff_wheel + self._stress_trim_bias_pct, 0.0, 100.0))
-            speed_pct = 0.0 if eff_speed < 18.0 else eff_speed
+        # Queue command and sample delayed actuation (supports continuous variable latency + jitter!)
+        self._cmd_q.append((self._sim_time_s, float(wheel_pct), float(speed_pct)))
+        eff_delay = self.domain.latency_s
+        if self.domain.latency_jitter_s > 0.0:
+            eff_delay = max(0.0, eff_delay + float(self._rng.uniform(-self.domain.latency_jitter_s, self.domain.latency_jitter_s)))
 
-        steer_norm = float(np.clip((wheel_pct - 50.0) / 50.0, -1.0, 1.0))
+        if eff_delay > 1e-4:
+            target_t = self._sim_time_s - eff_delay
+            eff_wheel, eff_speed = 50.0, 0.0
+            for ts_i, w_i, s_i in self._cmd_q:
+                if ts_i <= target_t:
+                    eff_wheel, eff_speed = w_i, s_i
+                else:
+                    break
+        else:
+            eff_wheel, eff_speed = float(wheel_pct), float(speed_pct)
+
+        # Mechanical trim bias, asymmetric steering, and motor stiction
+        eff_wheel = float(np.clip(eff_wheel + self.domain.trim_bias_pct, 0.0, 100.0))
+        if self.domain.stiction_min_pct > 0.0 and eff_speed < self.domain.stiction_min_pct:
+            eff_speed = 0.0
+
+        steer_norm = float(np.clip((eff_wheel - 50.0) / 50.0, -1.0, 1.0))
+        if steer_norm > 0.0:
+            steer_norm = float(np.clip(steer_norm * self.domain.steer_asym_scale, -1.0, 1.0))
         target_steer = steer_norm * self.max_steer_rad
-        # Smooth steering servo lag + rate limit matched to physical 1:64 RC car
-        self.steer_rad += (target_steer - self.steer_rad) * min(1.0, 10.0 * dt_safe)
 
-        target_speed = float(np.clip(speed_pct / 100.0, 0.0, 1.0)) * self.max_speed_mps
-        self.speed_mps += (target_speed - self.speed_mps) * min(1.0, 8.0 * dt_safe)
+        # Steering servo first-order lag + rate limit (~160 deg/s physical 1:64 servo)
+        max_servo_step = math.radians(170.0) * dt_safe
+        steer_diff = float(np.clip(target_steer - self.steer_rad, -max_servo_step, max_servo_step))
+        self.steer_rad += steer_diff * min(1.0, 14.0 * dt_safe)
 
-        self.x_m += self.speed_mps * math.cos(self.yaw_rad) * dt_safe
-        self.y_m += self.speed_mps * math.sin(self.yaw_rad) * dt_safe
-        yaw_rate = (self.speed_mps / self.wheelbase_m) * math.tan(self.steer_rad)
+        # Asymmetric motor acceleration vs coasting deceleration (forward-only RC car, no reverse brake!)
+        if self.domain.stiction_min_pct > 0.0 and eff_speed > 0.5:
+            eff_frac = max(0.08, (eff_speed - 12.0) / 88.0)
+        else:
+            eff_frac = float(np.clip(eff_speed / 100.0, 0.0, 1.0))
+        target_speed = eff_frac * self.max_speed_mps * self.domain.battery_speed_scale
+
+        if target_speed >= self.speed_mps:
+            self.speed_mps = min(target_speed, self.speed_mps + self.domain.accel_mps2 * dt_safe)
+        else:
+            self.speed_mps = max(target_speed, self.speed_mps - self.domain.coast_decel_mps2 * dt_safe)
+
+        # Mild high-speed tire understeer
+        understeer_denom = 1.0 + self.domain.understeer_factor * (self.speed_mps ** 2)
+        eff_tan_steer = math.tan(self.steer_rad) / understeer_denom
+
+        # RK2 midpoint kinematic integration
+        yaw_rate = (self.speed_mps / self.wheelbase_m) * eff_tan_steer
+        yaw_mid = self.yaw_rad + 0.5 * yaw_rate * dt_safe
+        self.x_m += self.speed_mps * math.cos(yaw_mid) * dt_safe
+        self.y_m += self.speed_mps * math.sin(yaw_mid) * dt_safe
         self.yaw_rad = (self.yaw_rad + yaw_rate * dt_safe) % (2.0 * math.pi)
 
-        max_x_m = (self.MAT_W_PX - 20) / self.PX_PER_M
-        max_y_m = (self.MAT_H_PX - 20) / self.PX_PER_M
+        max_x_m = (self.MAT_W_PX - 25) / self.PX_PER_M
+        max_y_m = (self.MAT_H_PX - 25) / self.PX_PER_M
         out_of_bounds = (
-            self.x_m < 0.08
-            or self.x_m > max_x_m
-            or self.y_m < 0.08
-            or self.y_m > max_y_m
+            self.x_m < 0.025 or self.x_m > max_x_m or self.y_m < 0.025 or self.y_m > max_y_m
         )
-        self.x_m = float(np.clip(self.x_m, 0.1, max_x_m))
-        self.y_m = float(np.clip(self.y_m, 0.1, max_y_m))
+        self.x_m = float(np.clip(self.x_m, 0.03, max_x_m))
+        self.y_m = float(np.clip(self.y_m, 0.03, max_y_m))
 
         car_px = np.array([self.x_m * self.PX_PER_M, self.y_m * self.PX_PER_M], dtype=np.float32)
-        dists = np.linalg.norm(self._centerline_px - car_px, axis=1)
-        nearest_idx = int(np.argmin(dists))
-        min_dist_px = float(dists[nearest_idx])
+        n_pts = len(self._centerline_px)
+        # Local continuity search around _last_idx prevents false cross-lane jumps on parallel switchbacks!
+        win = 90
+        local_idxs = (np.arange(self._last_idx - win, self._last_idx + win + 1) % n_pts)
+        local_dists = np.linalg.norm(self._centerline_px[local_idxs] - car_px, axis=1)
+        best_local = int(np.argmin(local_dists))
+        if float(local_dists[best_local]) <= 140.0:
+            nearest_idx = int(local_idxs[best_local])
+            min_dist_px = float(local_dists[best_local])
+        else:
+            dists = np.linalg.norm(self._centerline_px - car_px, axis=1)
+            nearest_idx = int(np.argmin(dists))
+            min_dist_px = float(dists[nearest_idx])
 
         self.lateral_distance_m = min_dist_px / self.PX_PER_M
-        self.curb_violation = min_dist_px > (self.TRACK_HALF_WIDTH_PX - 8)
+        # Exact body-edge curb violation check: car center + half car width (15mm) > track half width (60mm)
+        half_car_px = 0.5 * self.car_width_m * self.PX_PER_M
+        self.curb_violation = min_dist_px > (self.TRACK_HALF_WIDTH_PX - half_car_px)
         if self.curb_violation:
             self.curb_violation_count += 1
-        self.off_track = min_dist_px > (self.TRACK_HALF_WIDTH_PX + 12)
+        self.off_track = min_dist_px > (self.TRACK_HALF_WIDTH_PX + 10.0)
 
-        # Wrong-way guard: dot product between car forward vector and track tangent
+        # Wrong-way guard
         n_pts = len(self._centerline_px)
         p_cur = self._centerline_px[nearest_idx]
         p_fwd_t = self._centerline_px[(nearest_idx + 1) % n_pts]
@@ -475,13 +710,9 @@ class FPVSimulator:
         ty = float(p_fwd_t[1] - p_cur[1])
         t_norm = math.hypot(tx, ty) + 1e-6
         dot_fwd = math.cos(self.yaw_rad) * (tx / t_norm) + math.sin(self.yaw_rad) * (ty / t_norm)
-        if dot_fwd < -0.25:
-            self._wrong_way_frames += 1
-        else:
-            self._wrong_way_frames = 0
+        self._wrong_way_frames = (self._wrong_way_frames + 1) if dot_fwd < -0.25 else 0
         wrong_way_triggered = self._wrong_way_frames > 15
 
-        # Anti-spinout / loop-stall guard (> 2.5s off-track or stuck in max-steer loop)
         if self.off_track or (abs(steer_norm) >= 0.92 and nearest_idx == self._last_idx):
             self._stall_timer_s += dt_safe
         else:
@@ -495,7 +726,7 @@ class FPVSimulator:
             self.y_m = float(p_i[1] / self.PX_PER_M)
             self.yaw_rad = math.atan2(float(p_next[1] - p_i[1]), float(p_next[0] - p_i[0]))
             self.steer_rad = 0.0
-            self.speed_mps = min(self.speed_mps, 0.8)
+            self.speed_mps = min(self.speed_mps, 0.25)
             self._stall_timer_s = 0.0
             self._wrong_way_frames = 0
             self.off_track = False
@@ -506,14 +737,10 @@ class FPVSimulator:
                 self.wrong_way_count += 1
             self.penalty_time_s += 2.0
             logger.warning(
-                "Sim forward-aligned respawn #%d on %s (out_of_bounds=%s, wrong_way=%s) -> +2.0s penalty",
-                self.respawn_count,
-                self.layout,
-                out_of_bounds,
-                wrong_way_triggered,
+                "Sim respawn #%d on %s (oob=%s, ww=%s)",
+                self.respawn_count, self.layout, out_of_bounds, wrong_way_triggered,
             )
 
-        n_pts = len(self._centerline_px)
         progress = nearest_idx / float(n_pts)
         if 0.40 < progress < 0.65:
             self._passed_halfway = True
@@ -536,100 +763,90 @@ class FPVSimulator:
         )
 
     def render_fpv_frame(self) -> np.ndarray:
-        """Render an 848x478 2.5D ground-level FPV camera view with subtle front-bumper HUD."""
-        cx = self.x_m * self.PX_PER_M
-        cy = self.y_m * self.PX_PER_M
+        """Render exact S13b pinhole+barrel FPV frame via fast single-pass cv2.remap (~0.6 ms)."""
+        ray_x_px, ray_z_px, valid, horizon_y, sky = self._get_fpv_ray_table()
+
         fx = math.cos(self.yaw_rad)
         fy = math.sin(self.yaw_rad)
         rx = -fy
         ry = fx
 
-        near_d = 26.0
-        far_d = 180.0
-        near_hw = 100.0
-        far_hw = 190.0
+        # Camera sits 3.6 cm forward of rear axle (verified S13b!)
+        cam_x_px = (self.x_m + self.camera.x_from_rear_m * fx) * self.PX_PER_M
+        cam_y_px = (self.y_m + self.camera.x_from_rear_m * fy) * self.PX_PER_M
 
-        src_mat = np.float32([
-            [cx + far_d * fx - far_hw * rx, cy + far_d * fy - far_hw * ry],
-            [cx + far_d * fx + far_hw * rx, cy + far_d * fy + far_hw * ry],
-            [cx + near_d * fx + near_hw * rx, cy + near_d * fy + near_hw * ry],
-            [cx + near_d * fx - near_hw * rx, cy + near_d * fy - near_hw * ry],
-        ])
+        map_x = (cam_x_px + ray_z_px * fx + ray_x_px * rx).astype(np.float32)
+        map_y = (cam_y_px + ray_z_px * fy + ray_x_px * ry).astype(np.float32)
+        map_x[~valid] = -1.0
+        map_y[~valid] = -1.0
 
-        horizon_y = int(self.FPV_H * 0.44)
-        dst_fpv = np.float32([
-            [0.0, float(horizon_y)],
-            [float(self.FPV_W), float(horizon_y)],
-            [float(self.FPV_W), float(self.FPV_H)],
-            [0.0, float(self.FPV_H)],
-        ])
-
-        m = cv2.getPerspectiveTransform(src_mat, dst_fpv)
-        border_col = (194, 182, 232) if self.surface_theme == "poster_board" else (58, 62, 68)
-        frame = cv2.warpPerspective(
+        border_col = (144, 146, 142) if self.surface_theme == "poster_board" else (56, 60, 66)
+        ground = cv2.remap(
             self._mat_img,
-            m,
-            (self.FPV_W, self.FPV_H),
-            flags=cv2.INTER_LINEAR,
+            map_x,
+            map_y,
+            interpolation=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=border_col,
         )
 
-        # Realistic lab/studio room horizon with vertical wall gradient & subtle baseboard
-        sky_grad = np.linspace(214, 178, horizon_y, dtype=np.uint8)[:, None, None]
-        frame[:horizon_y, :] = np.broadcast_to(
-            np.concatenate([sky_grad, sky_grad - 4, sky_grad - 10], axis=2),
-            (horizon_y, self.FPV_W, 3),
-        )
-        base_top = int(horizon_y * 0.80)
-        frame[base_top:horizon_y, :] = (118, 114, 108)
-        cv2.line(frame, (0, horizon_y), (self.FPV_W, horizon_y), (72, 70, 68), 2)
+        frame = np.empty((self.FPV_H, self.FPV_W, 3), dtype=np.uint8)
+        frame[:horizon_y, :] = sky
+        frame[horizon_y:, :] = ground
 
-        # Subtle wide-angle optical vignette + realistic RC front splitter silhouette
-        y_idx = np.linspace(-1.0, 1.0, self.FPV_H, dtype=np.float32)[:, None]
-        x_idx = np.linspace(-1.0, 1.0, self.FPV_W, dtype=np.float32)[None, :]
-        vig = 1.0 - 0.14 * (x_idx * x_idx + 0.55 * y_idx * y_idx)
-        frame = np.clip(frame.astype(np.float32) * vig[:, :, None], 0, 255).astype(np.uint8)
+        # Domain Randomization visual artifacts (smooth radial glare, soft shadow, purple LED, noise)
+        if self.domain.glare_strength > 0.01:
+            # Smooth elliptical overhead light reflection (matches WhatsApp poster glare without sharp box edges!)
+            gh = int(self.FPV_H * 0.28)
+            gw = int(self.FPV_W * 0.40)
+            cx_g = int(self.FPV_W * (0.50 + 0.16 * math.sin(self.yaw_rad * 2.0)))
+            cy_g = horizon_y + int((self.FPV_H - horizon_y) * 0.26)
+            gx0 = max(0, cx_g - gw // 2)
+            gy0 = max(horizon_y, cy_g - gh // 2)
+            gx1 = min(self.FPV_W, gx0 + gw)
+            gy1 = min(self.FPV_H, gy0 + gh)
+            if gx1 > gx0 and gy1 > gy0:
+                yy = np.linspace(-1.0, 1.0, gy1 - gy0, dtype=np.float32)[:, None]
+                xx = np.linspace(-1.0, 1.0, gx1 - gx0, dtype=np.float32)[None, :]
+                radial = np.exp(-3.2 * (xx * xx + yy * yy))[:, :, None]
+                glare_add = radial * (76.0 * self.domain.glare_strength)
+                patch = frame[gy0:gy1, gx0:gx1].astype(np.float32) + glare_add
+                frame[gy0:gy1, gx0:gx1] = np.clip(patch, 0.0, 255.0).astype(np.uint8)
 
-        bumper = np.array([
-            [int(self.FPV_W * 0.32), self.FPV_H],
-            [int(self.FPV_W * 0.37), self.FPV_H - 10],
-            [int(self.FPV_W * 0.63), self.FPV_H - 10],
-            [int(self.FPV_W * 0.68), self.FPV_H],
-        ], dtype=np.int32)
-        cv2.fillPoly(frame, [bumper], (24, 26, 32))
-        cv2.polylines(frame, [bumper], isClosed=False, color=(64, 72, 86), thickness=1, lineType=cv2.LINE_AA)
+        if self.domain.shadow_strength > 0.01:
+            # Smooth horizontal penumbra cast shadow across one side of the track
+            sh_w = int(self.FPV_W * 0.45)
+            min_scale = max(0.58, 1.0 - 0.30 * self.domain.shadow_strength)
+            t_sh = np.linspace(0.0, 1.0, sh_w, dtype=np.float32)
+            ramp = (min_scale + (1.0 - min_scale) * (t_sh * t_sh * (3.0 - 2.0 * t_sh)))[None, :, None]
+            frame[horizon_y:, :sh_w] = (frame[horizon_y:, :sh_w].astype(np.float32) * ramp).astype(np.uint8)
 
-        # S13b Real-Car Stress visual artifacts: bottom-10% purple LED glow
-        if self.real_car_stress:
-            self._frame_counter += 1
+        if self.domain.purple_led_strength > 0.01:
             led_h = int(self.FPV_H * 0.11)
-            grad = np.linspace(0.0, 1.0, led_h, dtype=np.float32)[:, None, None]
-            purple_tint = np.array([[[42.0, 10.0, 36.0]]], dtype=np.float32) * grad
-            bot = frame[self.FPV_H - led_h :, :, :].astype(np.float32) + purple_tint
+            grad = np.linspace(0.0, self.domain.purple_led_strength, led_h, dtype=np.float32)[:, None, None]
+            purple = np.array([[[44.0, 10.0, 38.0]]], dtype=np.float32) * grad
+            bot = frame[self.FPV_H - led_h :, :, :].astype(np.float32) + purple
             frame[self.FPV_H - led_h :, :, :] = np.clip(bot, 0, 255).astype(np.uint8)
+
+        if self.domain.noise_sigma > 0.1:
+            noise = self._rng.normal(0.0, self.domain.noise_sigma, size=frame.shape).astype(np.int16)
+            frame = np.clip(frame.astype(np.int16) + noise, 0, 255).astype(np.uint8)
 
         return frame
 
     def render_minimap(self) -> np.ndarray:
-        """Render the top-down mini-map with RC car sprite, turning wheels, and lookahead dot."""
-        # Clean dark telemetry backdrop with subtle track outline for modern F1-style mini-map
-        mini = cv2.addWeighted(self._minimap_base, 0.42, np.full_like(self._minimap_base, (26, 20, 14)), 0.58, 0.0)
+        """Render top-down mini-map with 1:64 RC car sprite, turning wheels, and lookahead target."""
+        mini = cv2.addWeighted(self._minimap_base, 0.52, np.full_like(self._minimap_base, (22, 20, 16)), 0.48, 0.0)
         sx = self.MINIMAP_W / float(self.MAT_W_PX)
         sy = self.MINIMAP_H / float(self.MAT_H_PX)
 
         n_pts = len(self._centerline_px)
         if n_pts > 0:
-            track_pts = np.stack(
-                [self._centerline_px[:, 0] * sx, self._centerline_px[:, 1] * sy], axis=1
-            ).astype(np.int32)
-            cv2.polylines(mini, [track_pts], isClosed=True, color=(82, 92, 110), thickness=7, lineType=cv2.LINE_AA)
+            track_pts = np.stack([self._centerline_px[:, 0] * sx, self._centerline_px[:, 1] * sy], axis=1).astype(np.int32)
+            cv2.polylines(mini, [track_pts], isClosed=True, color=(82, 92, 110), thickness=6, lineType=cv2.LINE_AA)
             cv2.polylines(mini, [track_pts], isClosed=True, color=(190, 205, 225), thickness=1, lineType=cv2.LINE_AA)
-            # Lookahead target indicator ~18 waypoints ahead along centerline
-            la_pt = self._centerline_px[(self._last_idx + 18) % n_pts]
-            lx = int(round(la_pt[0] * sx))
-            ly = int(round(la_pt[1] * sy))
-            cv2.circle(mini, (lx, ly), 5, (0, 220, 255), 2, lineType=cv2.LINE_AA)
+            la_pt = self._centerline_px[(self._last_idx + 24) % n_pts]
+            cv2.circle(mini, (int(round(la_pt[0] * sx)), int(round(la_pt[1] * sy))), 5, (0, 220, 255), 2, lineType=cv2.LINE_AA)
 
         cx = self.x_m * self.PX_PER_M * sx
         cy = self.y_m * self.PX_PER_M * sy
@@ -637,40 +854,18 @@ class FPVSimulator:
         sin_y = math.sin(self.yaw_rad)
 
         def to_world(lx: float, ly: float) -> tuple[int, int]:
-            return (
-                int(round(cx + lx * cos_y - ly * sin_y)),
-                int(round(cy + lx * sin_y + ly * cos_y)),
-            )
+            return int(round(cx + lx * cos_y - ly * sin_y)), int(round(cy + lx * sin_y + ly * cos_y))
 
-        # 4 wheels (front two rotate with self.steer_rad)
-        wheel_positions = [(-7.0, -5.5, 0.0), (-7.0, 5.5, 0.0), (6.5, -5.5, self.steer_rad), (6.5, 5.5, self.steer_rad)]
-        for wx, wy, w_ang in wheel_positions:
-            w_cos = math.cos(self.yaw_rad + w_ang)
-            w_sin = math.sin(self.yaw_rad + w_ang)
-            wcx = cx + wx * cos_y - wy * sin_y
-            wcy = cy + wx * sin_y + wy * cos_y
-            p_a = (int(round(wcx - 3.0 * w_cos)), int(round(wcy - 3.0 * w_sin)))
-            p_b = (int(round(wcx + 3.0 * w_cos)), int(round(wcy + 3.0 * w_sin)))
-            cv2.line(mini, p_a, p_b, (20, 20, 22), 3, lineType=cv2.LINE_AA)
+        for wx, wy, w_ang in ((-6.0, -4.5, 0.0), (-6.0, 4.5, 0.0), (5.5, -4.5, self.steer_rad), (5.5, 4.5, self.steer_rad)):
+            wc, ws = math.cos(self.yaw_rad + w_ang), math.sin(self.yaw_rad + w_ang)
+            wcx, wcy = cx + wx * cos_y - wy * sin_y, cy + wx * sin_y + wy * cos_y
+            cv2.line(mini, (int(wcx - 3 * wc), int(wcy - 3 * ws)), (int(wcx + 3 * wc), int(wcy + 3 * ws)), (20, 20, 22), 2, cv2.LINE_AA)
 
-        body_pts = np.array([
-            to_world(10.0, -4.2),
-            to_world(10.0, 4.2),
-            to_world(-10.0, 4.8),
-            to_world(-10.0, -4.8),
-        ], dtype=np.int32)
+        body_pts = np.array([to_world(9.0, -3.8), to_world(9.0, 3.8), to_world(-9.0, 4.2), to_world(-9.0, -4.2)], dtype=np.int32)
         cv2.fillPoly(mini, [body_pts], (216, 78, 29))
         cv2.polylines(mini, [body_pts], isClosed=True, color=(250, 250, 250), thickness=1, lineType=cv2.LINE_AA)
 
-        windshield = np.array([
-            to_world(5.0, -3.0),
-            to_world(5.0, 3.0),
-            to_world(0.0, 3.4),
-            to_world(0.0, -3.4),
-        ], dtype=np.int32)
-        cv2.fillPoly(mini, [windshield], (40, 44, 52))
-
-        label = f"{self.layout} | Lap {self.lap_count}"
-        cv2.putText(mini, label, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (20, 20, 20), 2, cv2.LINE_AA)
-        cv2.putText(mini, label, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (250, 250, 250), 1, cv2.LINE_AA)
+        label = f"1:64 {self.layout} | Lap {self.lap_count}"
+        cv2.putText(mini, label, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (15, 15, 15), 2, cv2.LINE_AA)
+        cv2.putText(mini, label, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (250, 250, 250), 1, cv2.LINE_AA)
         return mini

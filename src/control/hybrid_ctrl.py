@@ -506,11 +506,13 @@ class HybridController:
                     phys_kappa = math.copysign(lane.curvature * 3.5, lane.heading_error)
 
             # 2. Curvature-Feasible Wide-Line Entry Planner (11.5cm curves with 13.0cm R_min!)
+            # Trigger on approaching hairpin (far_curvature > crit_kappa while entering turn)
             delta_kappa = lane.curvature - self._prev_curvature
-            crit_kappa = 0.80 / max(0.05, self.min_turn_radius_m)
-            if self.wide_line_enabled and abs(phys_kappa) > crit_kappa and delta_kappa > 0.005:
-                turn_sign = 1.0 if phys_kappa > 0.0 else -1.0
-                excess = min(1.0, (abs(phys_kappa) - crit_kappa) / max(1.0, crit_kappa))
+            crit_kappa = 0.78 / max(0.05, self.min_turn_radius_m)
+            entry_kappa = lane.far_curvature_inv_m if abs(lane.far_curvature_inv_m) > abs(phys_kappa) else phys_kappa
+            if self.wide_line_enabled and abs(entry_kappa) > crit_kappa and (delta_kappa > 0.003 or abs(lane.far_curvature_inv_m) > abs(phys_kappa) * 1.15):
+                turn_sign = 1.0 if entry_kappa > 0.0 else -1.0
+                excess = min(1.0, (abs(entry_kappa) - crit_kappa) / max(1.0, crit_kappa))
                 half_w = 0.5 * self.track_width_m
                 wide_shift_m = -turn_sign * excess * self.wide_line_max_shift_ratio * half_w
                 max_r = max(0.0, right_curb_m - 0.5 * self.car_width_m - self.cbf_safety_margin_m)
