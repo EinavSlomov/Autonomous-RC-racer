@@ -1,15 +1,35 @@
+# Unified Configuration — Autonomous FPV RC Racer (1:64 Tech FPV Car, S13b Verified)
+# Single Source of Truth loaded via src/core/config.py (zero dead parameters).
+
 car_ip: 172.16.11.1
 control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
 car_throttle_max_delta: 95
 stale_frame_ms: 150.0
+
 vehicle:
+  scale: "1:64"
   wheelbase_m: 0.044
-  car_width_m: 0.03
+  car_width_m: 0.030
+  track_width_front_m: 0.026
+  track_width_rear_m: 0.028
   max_steer_deg: 19.0
-  min_turn_radius_m: 0.13
-  track_width_m: 0.11
+  track_width_m: 0.110
   max_speed_mps: 0.85
+
+camera:
+  ref_width: 1280
+  ref_height: 720
+  fps: 25.0
+  height_m: 0.032
+  x_from_rear_m: 0.036
+  pitch_deg: 2.4
+  horizon_ratio: 0.534
+  focal_px_ref: 581.0
+  barrel_k1: -0.18
+  roi_top_ratio: 0.50
+  purple_led_bottom_ratio: 0.10
+
 hardware_calibration:
   steering_trim_pct: -5.96
   left_steer_scale: 1.0
@@ -21,108 +41,74 @@ hardware_calibration:
   breakaway_kick_ms: 85.0
   camera_center_offset_px: 0.0
   auto_trim_enabled: true
+
 vision:
-  roi_bottom_ratio: 0.5
-  trapezoid_top_width_ratio: 0.78
-  trapezoid_bottom_width_ratio: 0.94
+  roi_bottom_ratio: 0.50
+  bev_width: 220
+  bev_height: 180
+  bev_px_per_m: 500.0
+  bev_z_min_m: 0.055
   polarity_mode: auto
-  clahe_clip_limit: 2.5
-  clahe_tile_grid_size: 8
-  white_min_threshold: 165
-  min_contrast_delta: 28.0
-  max_lateral_jump_px: 75.0
-  purple_led_bottom_ratio: 0.1
-  white_hsv_low:
-  - 0
-  - 0
-  - 175
-  white_hsv_high:
-  - 180
-  - 65
-  - 255
-  red_hsv_low_1:
-  - 0
-  - 90
-  - 80
-  red_hsv_high_1:
-  - 12
-  - 255
-  - 255
-  red_hsv_low_2:
-  - 168
-  - 90
-  - 80
-  red_hsv_high_2:
-  - 180
-  - 255
-  - 255
+  min_contrast_delta: 26.0
+  white_min_threshold: 165.0
+  max_lateral_jump_m: 0.055
+  purple_led_bottom_ratio: 0.10
+  min_lane_pixels: 24
   centerline_ema_alpha: 0.45
-  min_lane_pixels: 40
-  overlay_path_color:
-  - 0
-  - 230
-  - 255
-  overlay_text_color:
-  - 60
-  - 220
-  - 60
-pure_pursuit:
-  wheelbase_m: 0.044
-  lookahead_min_m: 0.06
-  lookahead_max_m: 0.14
-  lookahead_speed_gain: 0.14
-pid:
-  kp: 1.15
-  ki: 0.02
-  kd: 0.22
-  integral_limit: 0.25
+  on_track_min_score: 0.28
+  red_hsv_low_1: [0, 85, 75]
+  red_hsv_high_1: [12, 255, 255]
+  red_hsv_low_2: [168, 85, 75]
+  red_hsv_high_2: [180, 255, 255]
+  overlay_path_color: [0, 230, 255]
+  overlay_text_color: [60, 220, 60]
+
 control:
-  steering_ema_alpha: 0.62
-  speed_ema_alpha: 0.45
-  live_transport_latency_s: 0.168
-  hw_base_latency_s: 0.155
-  max_speed_cap_pct: 42.0
-  cruise_speed_pct: 36.0
-  min_speed_pct: 21.0
-  max_lateral_accel_mps2: 1.05
-  coast_decel_mps2: 0.85
-  cornering_steer_threshold: 0.3
-  cornering_min_speed_pct: 21.0
+  lookahead_min_m: 0.075
+  lookahead_max_m: 0.180
+  lookahead_speed_gain: 0.14
+  stanley_kp: 1.25
+  heading_weight: 0.72
+  pp_weight: 0.55
+  kd: 0.12
+  ki: 0.02
+  integral_limit: 0.20
   steering_gain: 1.05
   steering_expo: 0.0
   steering_deadzone: 0.02
-  steering_slew_rate_per_sec: 11.5
-  emergency_slew_multiplier: 2.5
-  curvature_speed_gain: 1.1
+  steering_ema_alpha: 0.65
+  steering_slew_rate_per_sec: 10.5
+  straight_deadband_curvature: 0.04
+  straight_deadband_steer: 0.025
+  max_speed_cap_pct: 42.0
+  min_speed_pct: 21.0
+  cornering_min_speed_pct: 21.0
+  speed_ema_alpha: 0.48
+  max_lateral_accel_mps2: 1.05
+  coast_decel_mps2: 0.85
+  curvature_speed_gain: 1.05
+  entry_decel_gain: 0.45
+  exit_accel_boost: 0.18
+  exit_steer_deflection_max: 0.35
   wide_line_enabled: true
-  wide_line_max_shift_ratio: 0.3
-  cbf_safety_margin_m: 0.014
-  cbf_horizon_s: 0.14
+  wide_line_max_shift_ratio: 0.32
+  rollout_safety_enabled: true
+  cbf_safety_margin_m: 0.012
+  cbf_horizon_s: 0.28
+  rollout_num_candidates: 11
   apex_bias_ratio: 0.0
   apex_curvature_threshold: 0.18
   apex_hairpin_curvature_cutoff: 0.45
-  entry_decel_gain: 0.5
-  exit_accel_boost: 0.18
-  exit_steer_deflection_max: 0.35
-  straight_deadband_curvature: 0.04
-  straight_deadband_steer: 0.025
+  hw_base_latency_s: 0.155
+  live_transport_latency_s: 0.168
   lost_line_frames_threshold: 4
   lost_line_crawl_speed_pct: 21.0
-  recovery_max_heading_deg: 90.0
+  min_confidence_threshold: 0.22
+  recovery_max_heading_deg: 85.0
   loop_stall_timeout_s: 2.5
+
 online_tuner:
   enabled: true
-  ucb_exploration: 0.4
-  speed_multipliers:
-  - 0.85
-  - 0.95
-  - 1.0
-  - 1.08
-  - 1.15
-  lookahead_offsets_m:
-  - -0.02
-  - 0.0
-  - 0.015
-  - 0.03
-  max_speed_multiplier_bound: 1.18
+  learned_params_path: config/learned_params.json
   min_speed_multiplier_bound: 0.82
+  max_speed_multiplier_bound: 1.18

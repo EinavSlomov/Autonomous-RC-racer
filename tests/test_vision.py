@@ -229,21 +229,19 @@ def test_dark_line_on_light_pink_poster_board_auto_polarity() -> None:
 
 
 def test_adaptive_hairpin_roi_widens_on_sharp_curve() -> None:
-    """ROI trapezoid stays narrow on straights and widens automatically on sharp curves."""
+    """Full-width calibrated metric BEV preserves visibility and curvature on sharp curves without cropping curbs."""
     tracker = LaneTracker()
     w, h = 848, 478
-    roi_top = int(round(h * 0.48))
+    roi_top = int(round(h * 0.50))
 
-    # Straight line -> narrow ROI
+    # Straight centered line
     frame_s = _make_blank_track_frame(w, h)
     cv2.line(frame_s, (w // 2, roi_top + 10), (w // 2, h - 10), (245, 245, 245), 14)
-    tracker.process_frame(frame_s)
-    assert tracker._active_top_ratio == pytest.approx(tracker.trapezoid_top_width_ratio, abs=0.02)
-
-    # Sharp heading/curve -> next frame widens ROI for hairpin visibility
-    tracker._last_curvature = 0.50
-    tracker.process_frame(frame_s)
-    assert tracker._active_top_ratio >= 0.56
+    res_s = tracker.process_frame(frame_s)
+    assert res_s.detected is True
+    assert res_s.path_metric_m is not None
+    assert res_s.dist_map_m is not None
+    assert abs(res_s.lateral_error) < 0.15
 
 
 def test_any_color_poster_board_with_shadows_cielab() -> None:

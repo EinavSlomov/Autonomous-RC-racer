@@ -1,5 +1,5 @@
 # Autonomous FPV RC Racer — Hardware Abstraction Layer (HAL) Configuration
-# Verified against S13b lab measurements for the 1:64 Tech FPV Car.
+# Synchronized with config/control.yaml & src/core/config.py (S13b 1:64 Tech FPV Car).
 
 mode: "live"
 
@@ -9,16 +9,23 @@ vehicle:
   track_width_front_m: 0.026
   track_width_rear_m: 0.028
   car_width_m: 0.030
-  camera_height_m: 0.032
-  camera_x_from_rear_m: 0.036
   max_steer_deg: 19.0
-  min_turn_radius_m: 0.130
-  # External actuator mapping:
-  # Wheel: 0% (full left) .. 50% (straight) .. 100% (full right)
-  # Speed: 0% (stopped) .. 100% (full forward throttle, zero reverse)
+  track_width_m: 0.110
+  max_speed_mps: 0.85
   steer_center_pct: 50.0
   min_pct: 0.0
   max_pct: 100.0
+
+camera:
+  ref_width: 1280
+  ref_height: 720
+  fps: 25.0
+  height_m: 0.032
+  x_from_rear_m: 0.036
+  pitch_deg: 2.4
+  horizon_ratio: 0.534
+  focal_px_ref: 581.0
+  barrel_k1: -0.18
 
 tech_fpv_car:
   ip: "172.16.11.1"

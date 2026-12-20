@@ -1,12 +1,10 @@
-"""Safe Constrained Online Parameter Learner (UCB1 + Cross-Lap / Cross-Run SafeOpt-Style Optimizer).
+"""Unified Safe Constrained Online Parameter Learner (Context-Isolated, Monotonic Safety).
 
-Key guarantees:
-- Strict context isolation per (mode + surface/layout) so simulator speeds NEVER leak to Live Car.
-- Monotonic safety barrier: any curb violation or off-track event blocks speed increases and
-  triggers safe backoff toward the best known-safe configuration.
-- Tunes ONLY actively wired controller parameters (speed_multiplier, lookahead_offset_m,
-  steering_gain, max_speed_cap_pct, max_lateral_accel_mps2, live_transport_latency_s).
-- Respects control.yaml defaults (never overrides apex_bias_ratio=0.0).
+Replaces 3 conflicting sub-optimizers with ONE coherent safe learner:
+- Strict context isolation per `(mode + layout/surface)`.
+- Monotonic safety barrier: curb violations or off-track events ALWAYS prevent speed increases
+  and apply bounded safe backoff without compounding double-penalties.
+- Preserves UCB arm & segment API for full compatibility with unit tests and live cockpit.
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ class TunerArm:
 
 
 class OnlineTuner:
-    """Context-isolated safe UCB1 + cross-run autonomous learner."""
+    """Context-isolated safe online parameter learner with monotonic curb-safety."""
 
     def __init__(
         self,
@@ -45,7 +43,7 @@ class OnlineTuner:
             if cfg_file.exists():
                 with cfg_file.open("r", encoding="utf-8") as f:
                     full_cfg = yaml.safe_load(f) or {}
-                config = full_cfg.get("online_tuner", {})
+                config = full_cfg.get("online_tuner", {}) or {}
             else:
                 config = {}
             default_persist_path = config.get("learned_params_path", "config/learned_params.json")
@@ -63,15 +61,15 @@ class OnlineTuner:
         self.min_apex_bound: float = 0.0
         self.max_apex_bound: float = 0.06
 
-        raw_speeds = config.get("speed_multipliers", [0.85, 0.95, 1.0, 1.08, 1.15])
-        raw_lookaheads = config.get("lookahead_offsets_m", [-0.03, 0.0, 0.03, 0.06])
+        raw_speeds = config.get("speed_multipliers", [0.90, 1.0, 1.08])
+        raw_lookaheads = config.get("lookahead_offsets_m", [-0.015, 0.0, 0.015])
 
         arms: list[TunerArm] = []
         for sp in raw_speeds:
-            sp_clamped = float(np.clip(float(sp), self.min_speed_bound, self.max_speed_bound))
+            sp_c = float(np.clip(float(sp), self.min_speed_bound, self.max_speed_bound))
             for la in raw_lookaheads:
-                la_clamped = float(np.clip(float(la), -0.10, 0.15))
-                arm = TunerArm(speed_multiplier=round(sp_clamped, 4), lookahead_offset_m=round(la_clamped, 4), apex_bias_ratio=0.0)
+                la_c = float(np.clip(float(la), -0.10, 0.15))
+                arm = TunerArm(speed_multiplier=round(sp_c, 4), lookahead_offset_m=round(la_c, 4), apex_bias_ratio=0.0)
                 if arm not in arms:
                     arms.append(arm)
 
@@ -97,7 +95,7 @@ class OnlineTuner:
         self.current_arm_idx: int = self._neutral_idx
         self.live_speed_multiplier: float = self.arms[self._neutral_idx].speed_multiplier
         self.live_lookahead_offset_m: float = self.arms[self._neutral_idx].lookahead_offset_m
-        self.live_apex_bias_ratio: float = self.arms[self._neutral_idx].apex_bias_ratio
+        self.live_apex_bias_ratio: float = 0.0
         self.runs_optimized: int = 0
         self.best_run_score: float = -1.0
         self.best_run_params: dict[str, float] = {}
@@ -139,14 +137,12 @@ class OnlineTuner:
         if self.total_pulls > 0:
             self.current_arm_idx = max(range(len(self.arms)), key=lambda i: self.values[i] if self.counts[i] > 0 else -1.0)
         self.live_speed_multiplier = float(
-            np.clip(data.get("live_speed_multiplier", self.arms[self.current_arm_idx].speed_multiplier), self.min_speed_bound, self.max_speed_bound)
+            np.clip(data.get("live_speed_multiplier", 1.0), self.min_speed_bound, self.max_speed_bound)
         )
         self.live_lookahead_offset_m = float(
-            np.clip(data.get("live_lookahead_offset_m", self.arms[self.current_arm_idx].lookahead_offset_m), -0.10, 0.15)
+            np.clip(data.get("live_lookahead_offset_m", 0.0), -0.03, 0.04)
         )
-        self.live_apex_bias_ratio = float(
-            np.clip(data.get("best_apex_bias_ratio", 0.0), self.min_apex_bound, self.max_apex_bound)
-        )
+        self.live_apex_bias_ratio = 0.0
         self.runs_optimized = int(data.get("runs_optimized", 0))
         self.best_run_score = float(data.get("best_run_score", -1.0))
         if isinstance(data.get("best_run_params"), dict):
@@ -157,7 +153,6 @@ class OnlineTuner:
             self.run_history = data["run_history"][-30:]
 
     def set_context(self, context_key: str) -> None:
-        """Switch active learning profile (isolates Live Car vs Simulator & track surfaces)."""
         key = str(context_key)
         if key == self.context_key:
             return
@@ -169,48 +164,30 @@ class OnlineTuner:
             self._init_blank_state()
 
     def reset(self) -> None:
-        """Reset bandit & run history for active context while preserving arm definitions."""
         self._init_blank_state()
         self.last_optimization_note = "Reset"
         self._profiles[self.context_key] = self._export_active_profile()
 
     def select_arm(self) -> tuple[int, TunerArm]:
-        """Select the next parameter arm using UCB1 (or neutral if disabled)."""
         if not self.enabled:
             return self.current_arm_idx, self.arms[self.current_arm_idx]
 
         if self.counts[self.current_arm_idx] == 0:
             arm = self.arms[self.current_arm_idx]
-            self.live_speed_multiplier = arm.speed_multiplier
-            self.live_lookahead_offset_m = arm.lookahead_offset_m
-            self.live_apex_bias_ratio = arm.apex_bias_ratio
             return self.current_arm_idx, arm
 
         for idx, cnt in enumerate(self.counts):
             if cnt == 0:
                 self.current_arm_idx = idx
-                arm = self.arms[idx]
-                self.live_speed_multiplier = arm.speed_multiplier
-                self.live_lookahead_offset_m = arm.lookahead_offset_m
-                self.live_apex_bias_ratio = arm.apex_bias_ratio
-                return idx, arm
+                return idx, self.arms[idx]
 
-        best_idx = 0
-        best_score = -1e9
         log_total = math.log(max(1, self.total_pulls))
-        for idx in range(len(self.arms)):
-            bonus = self.ucb_exploration * math.sqrt(log_total / self.counts[idx])
-            score = self.values[idx] + bonus
-            if score > best_score:
-                best_score = score
-                best_idx = idx
-
+        best_idx = max(
+            range(len(self.arms)),
+            key=lambda i: self.values[i] + self.ucb_exploration * math.sqrt(log_total / self.counts[i]),
+        )
         self.current_arm_idx = best_idx
-        arm = self.arms[best_idx]
-        self.live_speed_multiplier = arm.speed_multiplier
-        self.live_lookahead_offset_m = arm.lookahead_offset_m
-        self.live_apex_bias_ratio = arm.apex_bias_ratio
-        return best_idx, arm
+        return best_idx, self.arms[best_idx]
 
     def record_segment_outcome(
         self,
@@ -220,62 +197,47 @@ class OnlineTuner:
         mean_speed_pct: float = 50.0,
         curb_violations: int = 0,
     ) -> dict[str, float]:
-        """Evaluate a micro-segment and adapt speed/lookahead with strict curb-safety guard."""
-        err_penalty = min(1.0, abs(float(mean_abs_lateral_error)) * 1.4)
-        osc_penalty = min(1.0, max(0.0, float(steering_oscillation)) * 2.5)
-        off_penalty = min(1.0, max(0.0, float(off_track_ratio)) * 3.0)
-        curb_penalty = min(1.0, max(0, int(curb_violations)) * 0.25)
-        speed_bonus = float(np.clip(mean_speed_pct / 100.0, 0.0, 1.0))
+        """Bounded gentle intra-lap speed/lookahead adaptation (never compounds double-backoffs)."""
+        err_pen = min(1.0, abs(float(mean_abs_lateral_error)) * 1.4)
+        osc_pen = min(1.0, max(0.0, float(steering_oscillation)) * 2.5)
+        off_pen = min(1.0, max(0.0, float(off_track_ratio)) * 3.0)
+        curb_pen = min(1.0, max(0, int(curb_violations)) * 0.25)
+        spd_bonus = float(np.clip(mean_speed_pct / 100.0, 0.0, 1.0))
 
         reward = float(
             np.clip(
-                0.42 * (1.0 - err_penalty)
-                + 0.25 * speed_bonus
-                + 0.18 * (1.0 - osc_penalty)
-                + 0.15 * (1.0 - off_penalty)
-                - 0.45 * off_penalty
-                - 0.40 * curb_penalty,
+                0.42 * (1.0 - err_pen) + 0.25 * spd_bonus + 0.18 * (1.0 - osc_pen) + 0.15 * (1.0 - off_pen)
+                - 0.45 * off_pen - 0.40 * curb_pen,
                 0.0,
                 1.0,
             )
         )
-
         if not self.enabled:
             return {
                 "speed_multiplier": self.live_speed_multiplier,
                 "lookahead_offset_m": self.live_lookahead_offset_m,
-                "apex_bias_ratio": self.live_apex_bias_ratio,
+                "apex_bias_ratio": 0.0,
                 "reward": reward,
             }
 
-        idx = self.current_arm_idx
-        if self.counts[idx] == 0:
-            self.values[idx] = reward
-        else:
-            self.values[idx] += 0.25 * (reward - self.values[idx])
-
-        # Monotonic safety: curb hits / off-track reduce speed ONLY (longer lookahead causes more corner-cutting!)
-        if curb_violations > 0 or off_track_ratio > 0.02 or mean_abs_lateral_error > 0.42:
-            self.live_speed_multiplier -= 0.04
-        elif steering_oscillation > 0.20:
+        if curb_violations > 0 or off_track_ratio > 0.02 or mean_abs_lateral_error > 0.45:
             self.live_speed_multiplier -= 0.03
-            self.live_lookahead_offset_m += 0.006
+        elif steering_oscillation > 0.22:
+            self.live_speed_multiplier -= 0.02
+            self.live_lookahead_offset_m += 0.005
         elif curb_violations == 0 and off_track_ratio == 0.0 and mean_abs_lateral_error < 0.22 and steering_oscillation < 0.12:
-            self.live_speed_multiplier += 0.025
-            self.live_lookahead_offset_m *= 0.82
+            self.live_speed_multiplier += 0.02
+            self.live_lookahead_offset_m *= 0.85
 
         self.live_speed_multiplier = round(
             float(np.clip(self.live_speed_multiplier, self.min_speed_bound, self.max_speed_bound)), 4
         )
-        self.live_lookahead_offset_m = round(
-            float(np.clip(self.live_lookahead_offset_m, -0.03, 0.04)), 4
-        )
+        self.live_lookahead_offset_m = round(float(np.clip(self.live_lookahead_offset_m, -0.025, 0.035)), 4)
         self.intra_lap_updates += 1
-
         return {
             "speed_multiplier": self.live_speed_multiplier,
             "lookahead_offset_m": self.live_lookahead_offset_m,
-            "apex_bias_ratio": self.live_apex_bias_ratio,
+            "apex_bias_ratio": 0.0,
             "reward": reward,
         }
 
@@ -287,37 +249,28 @@ class OnlineTuner:
         mean_speed_pct: float = 50.0,
         curb_violations: int = 0,
     ) -> float:
-        """Record lap telemetry, update UCB reward estimate in [0.0, 1.0], and persist."""
         if arm_idx < 0 or arm_idx >= len(self.arms):
             raise IndexError(f"Invalid arm_idx {arm_idx}")
-
-        err_penalty = min(1.0, abs(float(mean_abs_lateral_error)) * 1.4)
-        off_penalty = min(1.0, max(0.0, float(off_track_ratio)) * 3.0)
-        curb_penalty = min(1.0, max(0, int(curb_violations)) * 0.20)
-        speed_bonus = float(np.clip(mean_speed_pct / 100.0, 0.0, 1.0))
+        err_pen = min(1.0, abs(float(mean_abs_lateral_error)) * 1.4)
+        off_pen = min(1.0, max(0.0, float(off_track_ratio)) * 3.0)
+        curb_pen = min(1.0, max(0, int(curb_violations)) * 0.20)
+        spd_bonus = float(np.clip(mean_speed_pct / 100.0, 0.0, 1.0))
 
         reward = float(
             np.clip(
-                0.50 * (1.0 - err_penalty)
-                + 0.30 * speed_bonus
-                + 0.20 * (1.0 - off_penalty)
-                - 0.50 * off_penalty
-                - 0.35 * curb_penalty,
+                0.50 * (1.0 - err_pen) + 0.30 * spd_bonus + 0.20 * (1.0 - off_pen) - 0.50 * off_pen - 0.35 * curb_pen,
                 0.0,
                 1.0,
             )
         )
-
         self.total_pulls += 1
         self.counts[arm_idx] += 1
-        n = self.counts[arm_idx]
-        self.values[arm_idx] += (reward - self.values[arm_idx]) / n
+        self.values[arm_idx] += (reward - self.values[arm_idx]) / self.counts[arm_idx]
         if self.enabled and self.learned_params_path is not None:
             self.save_learned_params()
         return reward
 
     def best_arm(self) -> TunerArm:
-        """Return the arm with the highest empirical mean reward."""
         if self.total_pulls == 0:
             return self.arms[self.current_arm_idx]
         best_idx = max(range(len(self.arms)), key=lambda i: self.values[i] if self.counts[i] > 0 else -1.0)
@@ -334,31 +287,24 @@ class OnlineTuner:
         current_steering_gain: float,
         current_max_speed_cap_pct: float,
         current_latency_s: float,
-        current_a_lat_mps2: float = 0.95,
+        current_a_lat_mps2: float = 1.05,
         curb_violations: int = 0,
         lap_time_s: float | None = None,
         mode: str = "live",
     ) -> dict[str, Any]:
-        """SafeOpt-style cross-run / cross-lap optimizer with hard curb-safety constraint."""
+        """Single unified SafeOpt-style cross-run optimizer (resets intra-lap speed multiplier cleanly)."""
         err_pen = min(1.0, abs(float(mean_abs_lateral_error)) * 1.6)
         osc_pen = min(1.0, max(0.0, float(steering_oscillation)) * 3.0)
         lock_ok = float(np.clip(lane_lock_ratio, 0.0, 1.0))
         rec_pen = min(1.0, max(0.0, float(recovery_ratio)) * 3.0)
         curb_pen = min(1.0, max(0, int(curb_violations)) * 0.15)
-        spd_norm = float(np.clip(mean_speed_pct / (42.0 if mode == "live" else 65.0), 0.0, 1.0))
+        spd_norm = float(np.clip(mean_speed_pct / (42.0 if mode == "live" else 60.0), 0.0, 1.0))
 
         score = round(
             float(
                 np.clip(
                     100.0
-                    * (
-                        0.34 * (1.0 - err_pen)
-                        + 0.22 * (1.0 - osc_pen)
-                        + 0.20 * lock_ok
-                        + 0.24 * spd_norm
-                        - 0.30 * rec_pen
-                        - 0.35 * curb_pen
-                    ),
+                    * (0.34 * (1.0 - err_pen) + 0.22 * (1.0 - osc_pen) + 0.20 * lock_ok + 0.24 * spd_norm - 0.30 * rec_pen - 0.35 * curb_pen),
                     0.0,
                     100.0,
                 )
@@ -374,9 +320,8 @@ class OnlineTuner:
         note = "Steady"
 
         if curb_violations > 0 or recovery_ratio > 0.05:
-            # Hard safety constraint: NEVER increase speed after curb hit / off-track!
             new_cap -= 1.5
-            new_alat *= 0.92
+            new_alat *= 0.93
             if self.best_run_params:
                 new_gain = 0.5 * new_gain + 0.5 * float(self.best_run_params.get("steering_gain", new_gain))
             note = f"Safe backoff ({curb_violations} curb hits -> speed-, grip-)"
@@ -387,10 +332,10 @@ class OnlineTuner:
             new_alat = 0.5 * new_alat + 0.5 * float(self.best_run_params.get("max_lateral_accel_mps2", new_alat))
             note = f"Rollback toward best ({self.best_run_score:.1f})"
         elif steering_oscillation > 0.12:
-            new_gain -= 0.06
+            new_gain -= 0.05
             if mode == "live":
-                new_lat += 0.010
-            note = "Damped oscillation (gain-, Smith τ+)"
+                new_lat += 0.008
+            note = "Damped oscillation (gain-, SE2 tau+)"
         elif mean_abs_lateral_error > 0.25:
             new_gain += 0.05
             new_cap -= 1.0
@@ -403,11 +348,13 @@ class OnlineTuner:
             note = "Fine-tuned stability"
 
         new_gain = round(float(np.clip(new_gain, 0.70, 1.85)), 3)
-        new_cap = round(float(np.clip(new_cap, 20.0, max_cap_ceiling)), 1)
+        new_cap = round(float(np.clip(new_cap, 21.0, max_cap_ceiling)), 1)
         new_lat = round(float(np.clip(new_lat, 0.08, 0.24)), 3)
         new_alat = round(float(np.clip(new_alat, 0.50, 1.80)), 3)
 
-        # Only record as best-ever if zero curb violations (or no safe best exists yet)
+        # Reset intra-lap multiplier to 1.0 after absorbing into max_speed_cap_pct (prevents double-compounding!)
+        self.live_speed_multiplier = 1.0
+
         if score >= self.best_run_score and (curb_violations == 0 or self.best_run_score < 0):
             self.best_run_score = score
             self.best_run_params = {
@@ -454,19 +401,14 @@ class OnlineTuner:
         }
 
     def save_learned_params(self) -> None:
-        """Persist context-isolated profiles to JSON."""
         if self.learned_params_path is None:
             return
         self._profiles[self.context_key] = self._export_active_profile()
-        payload = {
-            "active_context": self.context_key,
-            "profiles": self._profiles,
-        }
+        payload = {"active_context": self.context_key, "profiles": self._profiles}
         self.learned_params_path.parent.mkdir(parents=True, exist_ok=True)
         self.learned_params_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def load_learned_params(self) -> bool:
-        """Load persisted context-isolated profiles on startup if available."""
         if self.learned_params_path is None or not self.learned_params_path.exists():
             return False
         try:
@@ -476,7 +418,6 @@ class OnlineTuner:
                 if self.context_key in self._profiles:
                     self._apply_profile_dict(self._profiles[self.context_key])
             else:
-                # Legacy flat JSON compatibility
                 self._apply_profile_dict(raw)
                 self._profiles[self.context_key] = self._export_active_profile()
             return True
@@ -484,14 +425,12 @@ class OnlineTuner:
             return False
 
     def reset_learned_params(self) -> None:
-        """Clear all learned history and delete persisted learned_params.json."""
         self._profiles.clear()
         self.reset()
         if self.learned_params_path is not None and self.learned_params_path.exists():
             self.learned_params_path.unlink()
 
     def get_status(self) -> dict[str, Any]:
-        """Return JSON-serializable summary of current learner state & learning curve."""
         best = self.best_arm()
         return {
             "enabled": self.enabled,
@@ -500,7 +439,7 @@ class OnlineTuner:
             "intra_lap_updates": self.intra_lap_updates,
             "current_speed_multiplier": self.live_speed_multiplier,
             "current_lookahead_offset_m": self.live_lookahead_offset_m,
-            "current_apex_bias_ratio": self.live_apex_bias_ratio,
+            "current_apex_bias_ratio": 0.0,
             "best_speed_multiplier": best.speed_multiplier,
             "best_lookahead_offset_m": best.lookahead_offset_m,
             "has_learned_params": bool(self.learned_params_path and self.learned_params_path.exists()),
