@@ -413,5 +413,28 @@ def test_horizontal_dashes_in_90deg_turn_not_rejected() -> None:
     assert res.used_curb_fallback is False
 
 
+def test_off_track_blank_floor_rejected_by_on_track_score() -> None:
+    """Uniform gray tiled floor with no track markings must NOT hallucinate a valid centerline."""
+    w, h = 640, 360
+    floor = np.full((h, w, 3), (144, 146, 142), dtype=np.uint8)
+    tracker = LaneTracker()
+    res = tracker.process_frame(floor)
+    assert res.detected is False or res.on_track_score < 0.25
+
+
+def test_wide_hairpin_outer_curb_never_discarded_as_single_centerline() -> None:
+    """A single wide horizontal/diagonal black outer curb in a hairpin (0 dashes) must stay a curb wall."""
+    w, h = 640, 360
+    roi_top = int(round(h * 0.52))
+    frame = np.full((h, w, 3), (194, 182, 232), dtype=np.uint8)  # pink poster board
+    # Single sweeping horizontal/diagonal outer curb wall across middle of ROI
+    cv2.line(frame, (int(w * 0.05), int(h * 0.72)), (int(w * 0.95), int(h * 0.58)), (20, 20, 24), 10)
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.polarity == "dark_on_light"
+    assert res.curbs_detected_count >= 1 or res.corner_wall_dir != 0.0
+
+
+
 
 

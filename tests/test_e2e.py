@@ -182,3 +182,79 @@ def test_simulator_wrong_way_guard_respawns_forward() -> None:
         sim.step(wheel_pct=50.0, speed_pct=40.0, dt=1.0 / 30.0)
     assert sim.wrong_way_count >= 1
     assert sim.respawn_count >= 1
+
+
+def test_all_six_1_64_simulator_tracks_physical_invariants() -> None:
+    """Every 1:64 Digital Twin track must match S13b scale and satisfy R_min >= 11.0cm & sep >= 15.0cm."""
+    import math
+    import numpy as np
+    from src.sim.fpv_simulator import FPVSimulator
+
+    layouts = FPVSimulator.available_layouts()
+    assert set(layouts) == {
+        "official_mat",
+        "pink_poster_real",
+        "white_poster_real",
+        "parallel_lanes",
+        "hairpins",
+        "chicane",
+    }
+    for layout in layouts:
+        sim = FPVSimulator(layout=layout, real_car_stress=False, seed=42)
+        assert sim.wheelbase_m == 0.044
+        assert sim.car_width_m == 0.030
+        assert abs(math.degrees(sim.max_steer_rad) - 19.0) < 0.2
+        assert abs(sim.track_width_m - 0.120) < 0.002
+
+        pts = sim._centerline_px.astype(np.float64) / sim.PX_PER_M
+        n = len(pts)
+        radii = []
+        min_sep = 999.0
+        for i in range(n):
+            p0, p1, p2 = pts[(i - 5) % n], pts[i], pts[(i + 5) % n]
+            a, b, c = np.linalg.norm(p1 - p0), np.linalg.norm(p2 - p1), np.linalg.norm(p2 - p0)
+            area2 = abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]))
+            k = (2.0 * area2) / max(a * b * c, 1e-9)
+            if k > 1e-4:
+                radii.append(1.0 / k)
+            idx_diff = np.minimum(np.abs(np.arange(n) - i), n - np.abs(np.arange(n) - i))
+            far_mask = idx_diff > 75
+            if np.any(far_mask):
+                min_sep = min(min_sep, float(np.min(np.linalg.norm(pts[far_mask] - p1, axis=1))))
+        assert min(radii) >= 0.110, f"{layout} has physically impossible bend R={min(radii)*100:.1f}cm"
+        assert min_sep >= 0.150, f"{layout} has overlapping adjacent lanes sep={min_sep*100:.1f}cm"
+
+
+def test_1_64_pink_poster_stress_zero_respawn_zero_curb_hit() -> None:
+    """1:64 pink_poster_real under 168ms + -8% trim + glare + purple LED stress must complete cleanly."""
+    import math
+    from src.control.hybrid_ctrl import HybridController
+    from src.sim.fpv_simulator import FPVSimulator
+    from src.vision.lane_tracker import LaneTracker
+
+    sim = FPVSimulator(layout="pink_poster_real", real_car_stress=True, seed=42)
+    tracker = LaneTracker()
+    tracker.set_vehicle_profile(sim.wheelbase_m, sim.max_steer_rad, sim.track_width_m)
+    ctrl = HybridController()
+    ctrl.set_vehicle_profile(
+        wheelbase_m=sim.wheelbase_m,
+        max_steer_deg=math.degrees(sim.max_steer_rad),
+        max_speed_mps=sim.max_speed_mps,
+        car_width_m=sim.car_width_m,
+        track_width_m=sim.track_width_m,
+    )
+    ctrl.set_transport_latency(sim.domain.latency_s)
+    dt = 1.0 / 25.0
+    ls, lv = 0.0, 0.0
+    for _ in range(1500):
+        frame = sim.render_fpv_frame()
+        res = tracker.process_frame(frame, last_steer_norm=ls, last_speed_mps=lv, dt=dt)
+        cmd = ctrl.compute(res, dt=dt)
+        ls = cmd.steering_norm
+        lv = ctrl.speed_pct_to_mps(cmd.speed_pct)
+        sim.step(cmd.wheel_pct, cmd.speed_pct, dt=dt)
+    assert sim.lap_count >= 1
+    assert sim.respawn_count == 0
+    assert sim.wrong_way_count == 0
+    assert sim.curb_violation_count == 0
+

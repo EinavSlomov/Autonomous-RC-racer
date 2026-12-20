@@ -295,3 +295,89 @@ def test_online_tuner_curb_hits_do_not_ratchet_lookahead() -> None:
     assert tuner.live_speed_multiplier < 1.0
 
 
+def test_se2_state_predictor_uses_forward_dx_lat_compensation() -> None:
+    """SE(2) KinematicStatePredictor must shift path forward by dx_fwd_m and rotate by dyaw_right_rad."""
+    import numpy as np
+    from src.control.state_predictor import KinematicStatePredictor
+
+    pred = KinematicStatePredictor(wheelbase_m=0.044, max_steer_rad=0.3316)
+    for _ in range(10):
+        pred.push_command(dt_s=0.04, steer_norm=0.0, speed_mps=0.50)
+    dx, dy, dyaw = pred.predict_displacement(tau_s=0.16)
+    assert dx == pytest.approx(0.08, abs=0.005)
+    assert abs(dy) < 1e-4
+    assert abs(dyaw) < 1e-4
+
+    path = np.array([[0.0, 0.10], [0.0, 0.20], [0.0, 0.30]], dtype=np.float32)
+    shifted = pred.transform_path_to_current_pose(path, dx, dy, dyaw)
+    # Forward travel dx=0.08m reduces z distance to every future path waypoint by 0.08m!
+    assert shifted[0, 1] == pytest.approx(0.02, abs=0.005)
+    assert shifted[2, 1] == pytest.approx(0.22, abs=0.005)
+
+
+def test_rollout_safety_filter_avoids_2d_corner_wall() -> None:
+    """2D Sampling-MPC Rollout Safety Filter must steer away from an imminent left curb wall in dist_map_m."""
+    import numpy as np
+
+    ctrl = HybridController()
+    ctrl.set_vehicle_profile(wheelbase_m=0.044, max_steer_deg=19.0, max_speed_mps=0.85, car_width_m=0.030, track_width_m=0.120)
+    # Warm up vehicle speed so forward rollout arcs reach z = 0.08..0.22m
+    for _ in range(5):
+        ctrl.compute(_lane(lateral_error=0.0, heading_error=0.0), dt=1.0 / 25.0)
+    # Build synthetic 180x220 BEV distance map (500 px/m): clear right in front of bumper,
+    # then a hard left/straight corner wall ahead (rows 0..145, cols 0..113) where straight hits
+    # wall (ix=110 < 113) while turning RIGHT (R_min=12.8cm -> ix>=116) clears it cleanly!
+    dist_map = np.full((180, 220), 0.060, dtype=np.float32)
+    dist_map[:145, :113] = 0.004
+    lane = _lane(lateral_error=0.0, heading_error=0.0)
+    lane.left_curb_clearance = 0.12
+    lane.right_curb_clearance = 0.95
+    lane.dist_map_m = dist_map
+    lane.curbs_virtual = False
+    lane.curbs_detected_count = 2
+    lane.left_curb_dist_m = 0.012
+    lane.right_curb_dist_m = 0.095
+    lane.px_per_m = 500.0
+    lane.bev_z_min_m = 0.055
+
+    cmd = ctrl.compute(lane, dt=1.0 / 25.0)
+    assert cmd.cbf_active is True
+    assert cmd.wheel_pct > 54.0, f"Expected Rollout Shield to steer RIGHT away from left wall, got {cmd.wheel_pct}"
+
+
+def test_cmaes_optimizer_and_lexicographic_fitness() -> None:
+    """Pure-NumPy CMA-ES round-trips checkpoints and lexicographic fitness strictly favors zero violations."""
+    import numpy as np
+    from src.training.overnight_trainer import (
+        CMAESOptimizer,
+        PARAM_SPECS,
+        compute_lexicographic_fitness,
+        unit_to_params_dict,
+    )
+
+    safe_slow = {
+        "respawns": 0, "wrong_way": 0, "off_track_frames": 0, "curb_violation_frames": 0,
+        "total_progress": 2.0, "avg_speed_mps": 0.18, "mean_abs_lat_err": 0.20, "steer_oscillation": 0.05,
+    }
+    fast_crash = {
+        "respawns": 1, "wrong_way": 0, "off_track_frames": 25, "curb_violation_frames": 30,
+        "total_progress": 5.0, "avg_speed_mps": 0.45, "mean_abs_lat_err": 0.10, "steer_oscillation": 0.04,
+    }
+    assert compute_lexicographic_fitness(safe_slow) > compute_lexicographic_fitness(fast_crash)
+
+    opt = CMAESOptimizer(mean=np.full(len(PARAM_SPECS), 0.5), sigma=0.12, popsize=8, seed=7)
+    cands = opt.ask()
+    assert len(cands) == 8
+    fits = [-float(np.sum((c - 0.7) ** 2)) for c in cands]
+    opt.tell(cands, fits)
+    assert opt.generation == 1
+    st = opt.to_state_dict()
+    opt2 = CMAESOptimizer(mean=np.zeros(len(PARAM_SPECS)), popsize=8, seed=7)
+    opt2.load_state_dict(st)
+    assert opt2.generation == 1
+    assert np.allclose(opt2.mean, opt.mean)
+    p = unit_to_params_dict(opt2.mean)
+    assert p["lookahead_max_m"] >= p["lookahead_min_m"] + 0.04
+
+
+

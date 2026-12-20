@@ -225,5 +225,9 @@ __marimo__/
 
 data/sample_videos/*.mp4
 data/sample_videos/*.avi
+data/reference_external/*.mp4
+data/reference_external/*.avi
 data/sample_rides/
 outputs/
+config/learned_params.json
+config/optimized_params.yaml
