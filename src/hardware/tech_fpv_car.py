@@ -116,10 +116,11 @@ class TechFPVCarDriver(VehicleInterface):
         if config_path is not None and Path(config_path).exists():
             with Path(config_path).open("r", encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
-            car_ip = str(cfg.get("car_ip", car_ip))
-            control_port = int(cfg.get("control_port", control_port))
-            rtsp_url = str(cfg.get("rtsp_url", rtsp_url))
-            throttle_max_delta = int(cfg.get("car_throttle_max_delta", throttle_max_delta))
+            net = cfg.get("network", {}) or {}
+            car_ip = str(net.get("car_ip", cfg.get("car_ip", car_ip)))
+            control_port = int(net.get("control_port", cfg.get("control_port", control_port)))
+            rtsp_url = str(net.get("rtsp_url", cfg.get("rtsp_url", rtsp_url)))
+            throttle_max_delta = int(net.get("car_throttle_max_delta", cfg.get("car_throttle_max_delta", throttle_max_delta)))
             cal = cfg.get("hardware_calibration", {}) or {}
             steering_trim_pct = float(cal.get("steering_trim_pct", steering_trim_pct))
             left_steer_scale = float(cal.get("left_steer_scale", left_steer_scale))
@@ -260,7 +261,12 @@ class TechFPVCarDriver(VehicleInterface):
                 for av_frame in packet.decode():
                     if self._stop_event.is_set():
                         break
-                    bgr = av_frame.to_ndarray(format="bgr24")
+                    # Fast native YUV420p -> OpenCV SIMD BGR conversion (avoids libswscale overhead!)
+                    if av_frame.format.name in ("yuv420p", "yuvj420p"):
+                        yuv = av_frame.to_ndarray(format="yuv420p")
+                        bgr = cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_I420)
+                    else:
+                        bgr = av_frame.to_ndarray(format="bgr24")
                     self._publish_rtsp_frame(bgr)
                     frames_received += 1
         finally:

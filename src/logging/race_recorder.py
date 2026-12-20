@@ -36,10 +36,11 @@ class RaceRecorder:
         self._csv_writer: csv.writer | None = None  # type: ignore[type-arg]
 
         self.frame_count: int = 0
+        self.dropped_frames: int = 0
         self.is_recording: bool = False
         self._frame_size: tuple[int, int] | None = None
         self._vision_times_ms: list[float] = []
-        self._pilot_label: str = "Unified Stanley + CBF"
+        self._pilot_label: str = "Pure Pursuit + Rollout Shield"
         self._detected_frames: int = 0
         self._off_track_frames: int = 0
         self._curb_violation_frames: int = 0
@@ -68,6 +69,7 @@ class RaceRecorder:
         self._csv_writer.writerow(["time", "frame", "wheel", "speed"])
 
         self.frame_count = 0
+        self.dropped_frames = 0
         self.is_recording = True
         self._vision_times_ms = []
         self._detected_frames = 0
@@ -103,9 +105,9 @@ class RaceRecorder:
         off_track: bool = False,
         curb_violation: bool = False,
         lap_count: int = 0,
-        pilot_label: str = "Unified Stanley + CBF",
+        pilot_label: str = "Pure Pursuit + Rollout Shield",
     ) -> None:
-        """Write one synchronized frame + telemetry row."""
+        """Write one synchronized frame + telemetry row without EVER blocking the control loop."""
         h, w = original_frame.shape[:2]
         if not self.is_recording:
             self.start(w, h, self.fps)
@@ -121,7 +123,15 @@ class RaceRecorder:
         wheel_clamped = float(np.clip(wheel_pct, 0.0, 100.0))
         speed_clamped = float(np.clip(speed_pct, 0.0, 100.0))
 
-        self._write_queue.put((original_frame.copy(), overlay_frame.copy()))
+        # Avoid copying immutable read-only RTSP frames; use non-blocking put_nowait so disk I/O NEVER stalls UDP!
+        orig_buf = original_frame if not original_frame.flags.writeable else original_frame.copy()
+        over_buf = overlay_frame if not overlay_frame.flags.writeable else overlay_frame.copy()
+        try:
+            self._write_queue.put_nowait((orig_buf, over_buf))
+        except queue.Full:
+            self.dropped_frames += 1
+            return
+
         self._csv_writer.writerow([f"{t:.4f}", self.frame_count, f"{wheel_clamped:.2f}", f"{speed_clamped:.2f}"])
         self.frame_count += 1
         if self._csv_file is not None and (self.frame_count % 25 == 0):
@@ -167,10 +177,16 @@ class RaceRecorder:
             and mean_ms < 20.0
             and lane_lock_pct >= 85.0
             and self._off_track_frames == 0
+            and self._curb_violation_frames == 0
         )
-        verdict = "PASS — Verified Real-Time Tracking & Zero Off-Track" if passed else "CHECK — Review Run Metrics"
+        verdict = (
+            "PASS — Verified Real-Time Tracking, Zero Off-Track & Zero Curb Hits"
+            if passed
+            else "CHECK — Review Run Metrics"
+        )
         return {
             "total_frames": self.frame_count,
+            "dropped_frames": self.dropped_frames,
             "csv_rows": csv_rows,
             "mean_vision_ms": round(mean_ms, 2),
             "p95_vision_ms": round(p95_ms, 2),

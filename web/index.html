@@ -49,7 +49,7 @@
           <div class="card-header">
             <div class="header-left-group">
               <h2>FPV Vision &amp; Ego-Corridor</h2>
-              <span class="sub-hint">Unified Smith-Predictor Stanley + CBF</span>
+              <span class="sub-hint">Metric BEV Pure Pursuit + Rollout Shield</span>
             </div>
             <label class="pip-toggle" title="Show Top-Down BEV Ego-Corridor PiP">
               <input id="toggle-bev-pip" type="checkbox" />
@@ -159,10 +159,12 @@
               <div class="field-row">
                 <label for="select-layout">Track Layout</label>
                 <select id="select-layout">
-                  <option value="official_mat">Official Mat</option>
+                  <option value="official_mat">Official Mat (1:64)</option>
+                  <option value="pink_poster_real">Pink Poster Board (Real)</option>
+                  <option value="white_poster_real">White Poster Board (Real)</option>
+                  <option value="parallel_lanes">Parallel Lanes (Stress)</option>
                   <option value="hairpins">Sharp Hairpins</option>
                   <option value="chicane">S-Chicane</option>
-                  <option value="parallel_lanes">Parallel Lanes (Stress)</option>
                 </select>
               </div>
               <div class="field-row">

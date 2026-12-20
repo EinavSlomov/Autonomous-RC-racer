@@ -81,10 +81,10 @@ def create_driver(
     if mode in ("live", "udp", "tech_fpv"):
         from src.hardware.tech_fpv_car import TechFPVCarDriver
 
-        car = cfg.get("tech_fpv_car", {}) or {}
+        car = cfg.get("tech_fpv_car", {}) or cfg.get("network", {}) or {}
         return TechFPVCarDriver(
-            car_ip=str(car.get("ip", "172.16.11.1")),
-            control_port=int(car.get("udp_port", 23458)),
+            car_ip=str(car.get("ip", car.get("car_ip", "172.16.11.1"))),
+            control_port=int(car.get("udp_port", car.get("control_port", 23458))),
             rtsp_url=str(car.get("rtsp_url", "rtsp://172.16.11.1/live/ch00_1")),
             heartbeat_hz=float(car.get("heartbeat_hz", 25.0)),
             auto_start=True,

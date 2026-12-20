@@ -204,7 +204,7 @@ function applyStatus(data) {
       el.runBadge.textContent = "RECOVERY";
       el.runBadge.className = "badge badge-warn";
     } else if (data.cbf_active) {
-      el.runBadge.textContent = "CBF SHIELD";
+      el.runBadge.textContent = "ROLLOUT SHIELD";
       el.runBadge.className = "badge badge-warn";
     } else {
       el.runBadge.textContent = "TRACKING OK";
@@ -417,7 +417,8 @@ el.toggleBevPip.addEventListener("change", () => postJson("/api/params", { show_
 el.btnLoadVideo.addEventListener("click", () => postJson("/api/mode", { mode: "video", video_name: el.selectVideo.value || null }));
 el.selectVideo.addEventListener("change", () => postJson("/api/params", { video_name: el.selectVideo.value }));
 
-// Debounced sliders & calibration
+// Per-field debounced parameter patch (NEVER clobbers unrelated calibration fields!)
+let pendingPatch = {};
 let paramTimer = null;
 let calBadgeTimer = null;
 function flashSavedBadge() {
@@ -428,37 +429,48 @@ function flashSavedBadge() {
   }
 }
 
-function sendSliders() {
+function sendParamPatch(patch, isCal = false) {
+  Object.assign(pendingPatch, patch);
   clearTimeout(paramTimer);
   paramTimer = setTimeout(async () => {
-    await postJson("/api/params", {
-      max_speed_cap_pct: Number(el.sliderSpeed.value),
-      steering_gain: Number(el.sliderSteer.value),
-      steering_trim_pct: Number(el.sliderTrim.value),
-      camera_center_offset_px: Number(el.sliderCamOffset.value),
-      speed_scale: Number(el.sliderSpeedScale.value),
-      breakaway_kick_pct: Number(el.sliderKick.value),
-      live_transport_latency_s: Number(el.sliderLatency.value) / 1000.0,
-    });
-    flashSavedBadge();
+    const payload = { ...pendingPatch };
+    pendingPatch = {};
+    await postJson("/api/params", payload);
+    if (isCal) flashSavedBadge();
   }, 60);
 }
 
-el.sliderSpeed.addEventListener("input", () => { el.labelSpeed.textContent = `${el.sliderSpeed.value}%`; sendSliders(); });
-el.sliderSteer.addEventListener("input", () => { el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`; sendSliders(); });
+el.sliderSpeed.addEventListener("input", () => {
+  el.labelSpeed.textContent = `${el.sliderSpeed.value}%`;
+  sendParamPatch({ max_speed_cap_pct: Number(el.sliderSpeed.value) }, false);
+});
+el.sliderSteer.addEventListener("input", () => {
+  el.labelSteer.textContent = `${Number(el.sliderSteer.value).toFixed(2)}x`;
+  sendParamPatch({ steering_gain: Number(el.sliderSteer.value) }, false);
+});
 el.sliderTrim.addEventListener("input", () => {
   const v = Number(el.sliderTrim.value);
   el.labelTrim.textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
-  sendSliders();
+  sendParamPatch({ steering_trim_pct: v }, true);
 });
 el.sliderCamOffset.addEventListener("input", () => {
   const v = Number(el.sliderCamOffset.value);
   el.labelCamOffset.textContent = `${v > 0 ? "+" : ""}${v.toFixed(0)} px`;
-  sendSliders();
+  sendParamPatch({ camera_center_offset_px: v }, true);
 });
-el.sliderSpeedScale.addEventListener("input", () => { el.labelSpeedScale.textContent = `${Number(el.sliderSpeedScale.value).toFixed(2)}x`; sendSliders(); });
-el.sliderKick.addEventListener("input", () => { el.labelKick.textContent = `${el.sliderKick.value}%`; sendSliders(); });
-el.sliderLatency.addEventListener("input", () => { el.labelLatency.textContent = `${el.sliderLatency.value} ms`; sendSliders(); });
+el.sliderSpeedScale.addEventListener("input", () => {
+  const v = Number(el.sliderSpeedScale.value);
+  el.labelSpeedScale.textContent = `${v.toFixed(2)}x`;
+  sendParamPatch({ speed_scale: v }, true);
+});
+el.sliderKick.addEventListener("input", () => {
+  el.labelKick.textContent = `${el.sliderKick.value}%`;
+  sendParamPatch({ breakaway_kick_pct: Number(el.sliderKick.value) }, true);
+});
+el.sliderLatency.addEventListener("input", () => {
+  el.labelLatency.textContent = `${el.sliderLatency.value} ms`;
+  sendParamPatch({ live_transport_latency_s: Number(el.sliderLatency.value) / 1000.0 }, true);
+});
 document.getElementById("btn-auto-trim").addEventListener("click", async () => {
   const res = await postJson("/api/auto_trim");
   if (res) flashSavedBadge();

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import asyncio
 from dataclasses import asdict, dataclass
 import math
 from pathlib import Path
@@ -13,6 +14,7 @@ import cv2
 import numpy as np
 import yaml
 
+from src.core.config import load_system_config, save_hardware_calibration
 from src.control.hybrid_ctrl import (
     ControlCommand,
     HybridController,
@@ -120,6 +122,7 @@ class TelemetrySnapshot:
     recovery_stage: int = 0
     left_curb_clearance: float = 1.0
     right_curb_clearance: float = 1.0
+    on_track_score: float = 1.0
     curb_violations: int = 0
     lap_count: int = 0
     lap_progress: float = 0.0
@@ -188,6 +191,7 @@ class RacingPipeline:
         self._jpeg_lock = threading.Lock()
         self._overlay_seq: int = 0
         self._overlay_event = threading.Event()
+        self._ws_listeners: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._last_live_frame_seq: int = -1
         self._last_step_ts: float = 0.0
         self._last_steer_norm: float = 0.0
@@ -240,31 +244,39 @@ class RacingPipeline:
         self._thread.start()
 
     def _apply_vehicle_profile_for_mode(self, mode: str) -> None:
-        """Align physical bicycle model parameters to either Live 1:64 S13b car or Simulator."""
+        """Align physical 1:64 bicycle model parameters across Live Car and Digital Twin Simulator."""
         if mode == "simulator":
-            tw = (self.simulator.TRACK_HALF_WIDTH_PX * 2.0) / self.simulator.PX_PER_M
-            self.tracker.wheelbase_m = self.simulator.wheelbase_m
-            self.tracker.max_steer_rad = self.simulator.max_steer_rad
-            self.tracker.track_width_m = tw
+            tw = self.simulator.track_width_m
+            self.tracker.set_vehicle_profile(
+                wheelbase_m=self.simulator.wheelbase_m,
+                max_steer_rad=self.simulator.max_steer_rad,
+                track_width_m=tw,
+            )
             self.controller.set_vehicle_profile(
                 wheelbase_m=self.simulator.wheelbase_m,
                 max_steer_deg=math.degrees(self.simulator.max_steer_rad),
                 max_speed_mps=self.simulator.max_speed_mps,
-                car_width_m=0.08,
+                car_width_m=self.simulator.car_width_m,
                 track_width_m=tw,
             )
-            self.controller.set_transport_latency(0.168 if self.simulator.real_car_stress else 0.0)
+            self.controller.set_transport_latency(
+                self.simulator.domain.latency_s if self.simulator.real_car_stress else 0.0
+            )
         else:
-            # Verified S13b 1:64 Tech FPV Car geometry
-            self.tracker.wheelbase_m = 0.044
-            self.tracker.max_steer_rad = math.radians(19.0)
-            self.tracker.track_width_m = 0.110
+            # Verified S13b 1:64 Tech FPV Car geometry (Single Source of Truth!)
+            sys_cfg = load_system_config(control_path=self.control_config, hardware_path=self.hardware_config)
+            veh = sys_cfg.vehicle
+            self.tracker.set_vehicle_profile(
+                wheelbase_m=veh.wheelbase_m,
+                max_steer_rad=veh.max_steer_rad,
+                track_width_m=veh.track_width_m,
+            )
             self.controller.set_vehicle_profile(
-                wheelbase_m=0.044,
-                max_steer_deg=19.0,
-                max_speed_mps=0.85,
-                car_width_m=0.030,
-                track_width_m=0.110,
+                wheelbase_m=veh.wheelbase_m,
+                max_steer_deg=veh.max_steer_deg,
+                max_speed_mps=veh.max_speed_mps,
+                car_width_m=veh.car_width_m,
+                track_width_m=veh.track_width_m,
             )
             self.controller.set_transport_latency(self.controller.live_transport_latency_s if mode == "live" else 0.0)
 
@@ -305,13 +317,29 @@ class RacingPipeline:
         ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         return buf.tobytes() if ok else b""
 
+    def add_overlay_listener(self, loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+        """Register an asyncio.Event woken immediately when a new overlay JPEG is published."""
+        with self._jpeg_lock:
+            self._ws_listeners.append((loop, event))
+
+    def remove_overlay_listener(self, event: asyncio.Event) -> None:
+        with self._jpeg_lock:
+            self._ws_listeners = [(lp, ev) for lp, ev in self._ws_listeners if ev is not event]
+
     def _publish_overlay_jpeg(self, overlay: np.ndarray) -> None:
         jpg = self._encode_jpeg(overlay, quality=58, max_width=640)
         if jpg:
             with self._jpeg_lock:
                 self._latest_overlay_jpeg = jpg
                 self._overlay_seq += 1
+                listeners = list(self._ws_listeners)
             self._overlay_event.set()
+            for lp, ev in listeners:
+                if not lp.is_closed():
+                    try:
+                        lp.call_soon_threadsafe(ev.set)
+                    except RuntimeError:
+                        pass
 
     def _render_idle_preview(self) -> None:
         frame = self._source.read()
@@ -464,22 +492,21 @@ class RacingPipeline:
 
     def _save_hw_calibration(self) -> None:
         try:
-            cfg: dict[str, Any] = {}
-            if self.control_config.exists():
-                cfg = yaml.safe_load(self.control_config.read_text(encoding="utf-8")) or {}
-            cfg["hardware_calibration"] = {
-                "steering_trim_pct": round(float(self._hw_cal["steering_trim_pct"]), 2),
-                "left_steer_scale": round(float(self._hw_cal["left_steer_scale"]), 3),
-                "right_steer_scale": round(float(self._hw_cal["right_steer_scale"]), 3),
-                "inverse_servo_deadband_pct": round(float(self._hw_cal["inverse_servo_deadband_pct"]), 2),
-                "speed_scale": round(float(self._hw_cal["speed_scale"]), 3),
-                "min_move_speed_pct": round(float(self._hw_cal["min_move_speed_pct"]), 1),
-                "breakaway_kick_pct": round(float(self._hw_cal["breakaway_kick_pct"]), 1),
-                "breakaway_kick_ms": round(float(self._hw_cal["breakaway_kick_ms"]), 1),
-                "camera_center_offset_px": round(float(self._hw_cal["camera_center_offset_px"]), 1),
-                "auto_trim_enabled": bool(self._hw_cal["auto_trim_enabled"]),
-            }
-            self.control_config.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            save_hardware_calibration(
+                {
+                    "steering_trim_pct": round(float(self._hw_cal["steering_trim_pct"]), 2),
+                    "left_steer_scale": round(float(self._hw_cal["left_steer_scale"]), 3),
+                    "right_steer_scale": round(float(self._hw_cal["right_steer_scale"]), 3),
+                    "inverse_servo_deadband_pct": round(float(self._hw_cal["inverse_servo_deadband_pct"]), 2),
+                    "speed_scale": round(float(self._hw_cal["speed_scale"]), 3),
+                    "min_move_speed_pct": round(float(self._hw_cal["min_move_speed_pct"]), 1),
+                    "breakaway_kick_pct": round(float(self._hw_cal["breakaway_kick_pct"]), 1),
+                    "breakaway_kick_ms": round(float(self._hw_cal["breakaway_kick_ms"]), 1),
+                    "camera_center_offset_px": round(float(self._hw_cal["camera_center_offset_px"]), 1),
+                    "auto_trim_enabled": bool(self._hw_cal["auto_trim_enabled"]),
+                },
+                control_path=self.control_config,
+            )
         except Exception:
             pass
 
@@ -811,14 +838,14 @@ class RacingPipeline:
                     pilot_label = f"Stale Stop (>{self._stale_frame_ms:.0f}ms)"
                 else:
                     cmd = self.controller.compute(lane, dt=step_dt, frame_age_ms=frame_age_ms)
-                    pilot_label = "Unified Stanley + CBF"
+                    pilot_label = "Pure Pursuit + Rollout Shield"
 
             # CRITICAL FOR <=0.20s LATENCY: Send UDP command IMMEDIATELY before overlay/JPEG!
             self._driver.send_command(cmd.wheel_pct, cmd.speed_pct)
             loop_to_udp_ms = (time.perf_counter() - t0) * 1000.0
 
             self._last_steer_norm = cmd.steering_norm
-            self._last_speed_mps = (cmd.speed_pct / 100.0) * self.controller.max_speed_mps
+            self._last_speed_mps = self.controller.speed_pct_to_mps(cmd.speed_pct)
 
             # Auto-trim collection on clean centered straightaways only (never near curbs or in CBF)
             if (
@@ -859,31 +886,9 @@ class RacingPipeline:
             if self._running and self._race_start_ts is not None:
                 self._race_elapsed_s = t0 - self._race_start_ts
 
-            overlay = self.tracker.draw_overlay(
-                frame,
-                lane,
-                cmd.wheel_pct,
-                cmd.speed_pct,
-                recovering=cmd.recovering,
-                cbf_active=cmd.cbf_active,
-                pilot_label=pilot_label,
-                show_bev_pip=self._show_bev_pip,
-            )
-
             active_laps = self.simulator.lap_count if self._mode == "simulator" else self._live_lap_count
-            if record:
-                self.recorder.record_frame(
-                    frame,
-                    overlay,
-                    cmd.wheel_pct,
-                    cmd.speed_pct,
-                    vision_ms=lane.process_time_ms,
-                    lane_detected=lane.detected,
-                    off_track=(self.simulator.off_track if self._mode == "simulator" else False),
-                    curb_violation=curb_viol_now,
-                    lap_count=active_laps,
-                    pilot_label=pilot_label,
-                )
+            sim_off_track_now = self.simulator.off_track if self._mode == "simulator" else False
+            show_pip_now = self._show_bev_pip
 
             # Safe online learning accumulators
             if record and self._drive_mode == "autonomous" and self._mode in ("live", "simulator"):
@@ -986,6 +991,7 @@ class RacingPipeline:
                 recovery_stage=cmd.recovery_stage,
                 left_curb_clearance=round(lane.left_curb_clearance, 2),
                 right_curb_clearance=round(lane.right_curb_clearance, 2),
+                on_track_score=round(lane.on_track_score, 2),
                 curb_violations=(
                     self.simulator.curb_violation_count if self._mode == "simulator" else self._run_curb_hits
                 ),
@@ -1002,12 +1008,35 @@ class RacingPipeline:
                 loop_to_udp_ms=round(loop_to_udp_ms, 2),
                 est_total_latency_ms=round(est_total_ms, 1),
                 ac_power=is_on_ac_power(),
-                frame_count=self.recorder.frame_count,
+                frame_count=self.recorder.frame_count + (1 if record else 0),
                 tuner=self.tuner.get_status(),
             )
             snapshot = self._telemetry
 
-        # Encode web preview JPEGs outside lock so control & API never stall
+        # Render HUD overlay, record frame & encode web JPEGs OUTSIDE self._lock so API & manual control NEVER block!
+        overlay = self.tracker.draw_overlay(
+            frame,
+            lane,
+            cmd.wheel_pct,
+            cmd.speed_pct,
+            recovering=cmd.recovering,
+            cbf_active=cmd.cbf_active,
+            pilot_label=pilot_label,
+            show_bev_pip=show_pip_now,
+        )
+        if record:
+            self.recorder.record_frame(
+                frame,
+                overlay,
+                cmd.wheel_pct,
+                cmd.speed_pct,
+                vision_ms=lane.process_time_ms,
+                lane_detected=lane.detected,
+                off_track=sim_off_track_now,
+                curb_violation=curb_viol_now,
+                lap_count=active_laps,
+                pilot_label=pilot_label,
+            )
         self._publish_overlay_jpeg(overlay)
         if minimap_frame is not None:
             mini_jpg = self._encode_jpeg(minimap_frame, quality=65, max_width=350)
@@ -1061,7 +1090,7 @@ class RacingPipeline:
             data["camera_center_offset_px"] = round(float(self._hw_cal["camera_center_offset_px"]), 1)
             data["speed_scale"] = round(float(self._hw_cal["speed_scale"]), 3)
             data["breakaway_kick_pct"] = round(float(self._hw_cal["breakaway_kick_pct"]), 1)
-            data["pilot_label"] = "Unified Stanley + CBF"
+            data["pilot_label"] = "Pure Pursuit + Rollout Shield"
             data["available_videos"] = self.list_sample_videos()
             data["available_layouts"] = FPVSimulator.available_layouts()
             data["run_summary"] = self.recorder.get_summary_stats() if self.recorder.frame_count > 0 else None

@@ -167,15 +167,23 @@ async def set_manual_input(req: ManualInputRequest) -> dict:
 
 
 async def _mjpeg_overlay_generator() -> AsyncGenerator[bytes, None]:
+    loop = asyncio.get_running_loop()
+    ev = asyncio.Event()
+    pipeline.add_overlay_listener(loop, ev)
     last_seq = -1
-    while True:
-        seq, jpg = pipeline.get_overlay_jpeg_if_newer(last_seq)
-        if jpg:
-            last_seq = seq
-            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-            await asyncio.sleep(0.005)
-        else:
-            await asyncio.sleep(0.01)
+    try:
+        while True:
+            seq, jpg = pipeline.get_overlay_jpeg_if_newer(last_seq)
+            if jpg:
+                last_seq = seq
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+            ev.clear()
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=0.10)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        pipeline.remove_overlay_listener(ev)
 
 
 async def _mjpeg_generator(fetch_fn) -> AsyncGenerator[bytes, None]:
@@ -220,8 +228,11 @@ async def get_summary_report() -> HTMLResponse:
 
 @app.websocket("/ws/video")
 async def ws_video(websocket: WebSocket) -> None:
-    """Zero-buffer binary JPEG stream over WebSocket (1-frame-max)."""
+    """Event-driven zero-buffer binary JPEG stream over WebSocket (0ms polling delay)."""
     await websocket.accept()
+    loop = asyncio.get_running_loop()
+    ev = asyncio.Event()
+    pipeline.add_overlay_listener(loop, ev)
     last_seq = -1
     try:
         while True:
@@ -229,11 +240,15 @@ async def ws_video(websocket: WebSocket) -> None:
             if jpg:
                 last_seq = seq
                 await websocket.send_bytes(jpg)
-                await asyncio.sleep(0.004)
-            else:
-                await asyncio.sleep(0.006)
+            ev.clear()
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=0.10)
+            except asyncio.TimeoutError:
+                pass
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        pipeline.remove_overlay_listener(ev)
 
 
 @app.websocket("/ws/telemetry")
