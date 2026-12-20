@@ -225,4 +225,5 @@ __marimo__/
 
 data/sample_videos/*.mp4
 data/sample_videos/*.avi
+data/sample_rides/
 outputs/

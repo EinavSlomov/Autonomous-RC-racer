@@ -254,18 +254,21 @@ class OnlineTuner:
         else:
             self.values[idx] += 0.25 * (reward - self.values[idx])
 
-        # Monotonic safety: curb hits or off-track ALWAYS slow down and lengthen lookahead
-        if curb_violations > 0 or off_track_ratio > 0.02 or mean_abs_lateral_error > 0.42 or steering_oscillation > 0.20:
+        # Monotonic safety: curb hits / off-track reduce speed ONLY (longer lookahead causes more corner-cutting!)
+        if curb_violations > 0 or off_track_ratio > 0.02 or mean_abs_lateral_error > 0.42:
             self.live_speed_multiplier -= 0.04
-            self.live_lookahead_offset_m += 0.015
-        elif curb_violations == 0 and off_track_ratio == 0.0 and mean_abs_lateral_error < 0.20 and steering_oscillation < 0.10:
+        elif steering_oscillation > 0.20:
+            self.live_speed_multiplier -= 0.03
+            self.live_lookahead_offset_m += 0.006
+        elif curb_violations == 0 and off_track_ratio == 0.0 and mean_abs_lateral_error < 0.22 and steering_oscillation < 0.12:
             self.live_speed_multiplier += 0.025
+            self.live_lookahead_offset_m *= 0.82
 
         self.live_speed_multiplier = round(
             float(np.clip(self.live_speed_multiplier, self.min_speed_bound, self.max_speed_bound)), 4
         )
         self.live_lookahead_offset_m = round(
-            float(np.clip(self.live_lookahead_offset_m, -0.10, 0.15)), 4
+            float(np.clip(self.live_lookahead_offset_m, -0.03, 0.04)), 4
         )
         self.intra_lap_updates += 1
 
@@ -367,7 +370,7 @@ class OnlineTuner:
         new_cap = float(current_max_speed_cap_pct)
         new_lat = float(current_latency_s)
         new_alat = float(current_a_lat_mps2)
-        max_cap_ceiling = 42.0 if mode == "live" else 65.0
+        max_cap_ceiling = 50.0 if mode == "live" else 65.0
         note = "Steady"
 
         if curb_violations > 0 or recovery_ratio > 0.05:

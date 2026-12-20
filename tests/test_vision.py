@@ -333,3 +333,87 @@ def test_white_poster_board_polarity_stable_at_dark_floor_edge() -> None:
         assert res_edge.roadbed_ratio < 0.55
 
 
+def test_shadowed_white_poster_board_keeps_high_roadbed_ratio() -> None:
+    """A bright white poster board transitioning into a cast shadow must keep valid roadbed & lane detection."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    tracker = LaneTracker()
+
+    # Warm up on bright white poster board
+    bright = np.full((h, w, 3), (236, 236, 236), dtype=np.uint8)
+    cv2.line(bright, (int(w * 0.30), roi_top + 6), (int(w * 0.16), h - 4), (18, 18, 22), 12)
+    cv2.line(bright, (int(w * 0.70), roi_top + 6), (int(w * 0.84), h - 4), (18, 18, 22), 12)
+    for y0 in range(roi_top + 16, h - 18, 46):
+        cv2.line(bright, (w // 2, y0), (w // 2, min(h - 5, y0 + 24)), (18, 18, 22), 10)
+    res0 = tracker.process_frame(bright)
+    assert res0.detected is True
+
+    # Transition to shadowed white poster board (~145 brightness)
+    shadowed = np.full((h, w, 3), (145, 145, 148), dtype=np.uint8)
+    cv2.line(shadowed, (int(w * 0.30), roi_top + 6), (int(w * 0.16), h - 4), (20, 20, 24), 12)
+    cv2.line(shadowed, (int(w * 0.70), roi_top + 6), (int(w * 0.84), h - 4), (20, 20, 24), 12)
+    for y0 in range(roi_top + 16, h - 18, 46):
+        cv2.line(shadowed, (w // 2, y0), (w // 2, min(h - 5, y0 + 24)), (20, 20, 24), 10)
+    res1 = tracker.process_frame(shadowed)
+    assert res1.detected is True
+    assert res1.polarity == "dark_on_light"
+    assert res1.roadbed_ratio >= 0.20
+
+
+def test_gapped_curb_wall_and_90deg_corner_wall_detection() -> None:
+    """Small 2px gaps in solid curbs heal cleanly and a horizontal 90-deg outer wall signals open side."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    frame = np.full((h, w, 3), (235, 235, 235), dtype=np.uint8)
+
+    # Left vertical outer curb + top horizontal outer wall ahead + right inner corner curb
+    cv2.line(frame, (int(w * 0.24), roi_top + 55), (int(w * 0.16), h - 4), (18, 18, 22), 12)
+    cv2.line(frame, (int(w * 0.15), roi_top + 55), (int(w * 0.95), roi_top + 55), (18, 18, 22), 12)
+    cv2.line(frame, (int(w * 0.72), int(h * 0.76)), (int(w * 0.84), h - 4), (18, 18, 22), 12)
+    # Introduce tiny 2px gap in left vertical curb
+    cv2.line(frame, (int(w * 0.19), int(h * 0.74)), (int(w * 0.21), int(h * 0.74)), (235, 235, 235), 3)
+
+    # Center dashes turning right
+    for x0 in range(w // 2, int(w * 0.85), 55):
+        cv2.line(frame, (x0, int(h * 0.70)), (x0 + 26, int(h * 0.70)), (18, 18, 22), 10)
+
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.detected is True
+    assert res.curbs_detected_count >= 1
+    assert res.corner_wall_dir > 0.0
+
+
+def test_dark_on_light_never_false_triggers_checkered_finish() -> None:
+    """Poster-board tracks with curbs/dashes must never false-trigger checkered finish lap counts."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    frame = np.full((h, w, 3), (235, 235, 235), dtype=np.uint8)
+    # Multiple dark vertical bars/curbs in near-field that caused 1D transition false positives
+    for frac in (0.28, 0.38, 0.48, 0.55, 0.65, 0.72):
+        cv2.line(frame, (int(w * frac), roi_top + 40), (int(w * frac), h - 10), (20, 20, 24), 10)
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.polarity == "dark_on_light"
+    assert res.checkered_finish_detected is False
+
+
+def test_horizontal_dashes_in_90deg_turn_not_rejected() -> None:
+    """Wide horizontal center dashes (45-90px BEV) inside a 90-deg turn must not be filtered out."""
+    w, h = 848, 478
+    roi_top = int(round(h * 0.50))
+    frame = np.full((h, w, 3), (235, 235, 235), dtype=np.uint8)
+    cv2.line(frame, (int(w * 0.18), roi_top + 10), (int(w * 0.14), h - 6), (18, 18, 22), 12)
+    cv2.line(frame, (int(w * 0.82), roi_top + 10), (int(w * 0.86), h - 6), (18, 18, 22), 12)
+    # Horizontal dashes in lower BEV (~65px wide) curving across a 90-deg turn
+    cv2.line(frame, (int(w * 0.36), int(h * 0.82)), (int(w * 0.52), int(h * 0.82)), (18, 18, 22), 10)
+    cv2.line(frame, (int(w * 0.44), int(h * 0.68)), (int(w * 0.60), int(h * 0.68)), (18, 18, 22), 10)
+
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.detected is True
+    assert res.used_curb_fallback is False
+
+
+
+

@@ -1,7 +1,7 @@
 car_ip: 172.16.11.1
 control_port: 23458
 rtsp_url: rtsp://172.16.11.1/live/ch00_1
-car_throttle_max_delta: 75
+car_throttle_max_delta: 95
 stale_frame_ms: 150.0
 vehicle:
   wheelbase_m: 0.044
@@ -23,7 +23,7 @@ hardware_calibration:
   auto_trim_enabled: true
 vision:
   roi_bottom_ratio: 0.5
-  trapezoid_top_width_ratio: 0.62
+  trapezoid_top_width_ratio: 0.78
   trapezoid_bottom_width_ratio: 0.94
   polarity_mode: auto
   clahe_clip_limit: 2.5
@@ -68,9 +68,9 @@ vision:
   - 60
 pure_pursuit:
   wheelbase_m: 0.044
-  lookahead_min_m: 0.075
-  lookahead_max_m: 0.24
-  lookahead_speed_gain: 0.18
+  lookahead_min_m: 0.06
+  lookahead_max_m: 0.14
+  lookahead_speed_gain: 0.14
 pid:
   kp: 1.15
   ki: 0.02
@@ -81,17 +81,17 @@ control:
   speed_ema_alpha: 0.45
   live_transport_latency_s: 0.168
   hw_base_latency_s: 0.155
-  max_speed_cap_pct: 34.0
-  cruise_speed_pct: 30.0
-  min_speed_pct: 20.0
-  max_lateral_accel_mps2: 0.95
+  max_speed_cap_pct: 42.0
+  cruise_speed_pct: 36.0
+  min_speed_pct: 21.0
+  max_lateral_accel_mps2: 1.05
   coast_decel_mps2: 0.85
   cornering_steer_threshold: 0.3
-  cornering_min_speed_pct: 20.0
+  cornering_min_speed_pct: 21.0
   steering_gain: 1.05
   steering_expo: 0.0
   steering_deadzone: 0.02
-  steering_slew_rate_per_sec: 10.5
+  steering_slew_rate_per_sec: 11.5
   emergency_slew_multiplier: 2.5
   curvature_speed_gain: 1.1
   wide_line_enabled: true
@@ -120,9 +120,9 @@ online_tuner:
   - 1.08
   - 1.15
   lookahead_offsets_m:
-  - -0.03
+  - -0.02
   - 0.0
+  - 0.015
   - 0.03
-  - 0.06
   max_speed_multiplier_bound: 1.18
   min_speed_multiplier_bound: 0.82

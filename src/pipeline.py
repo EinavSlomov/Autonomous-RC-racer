@@ -820,11 +820,14 @@ class RacingPipeline:
             self._last_steer_norm = cmd.steering_norm
             self._last_speed_mps = (cmd.speed_pct / 100.0) * self.controller.max_speed_mps
 
-            # Auto-trim collection on clean straightaways (works even for large initial trim!)
+            # Auto-trim collection on clean centered straightaways only (never near curbs or in CBF)
             if (
                 self._drive_mode == "autonomous"
                 and lane.detected
+                and lane.curbs_detected_count >= 1
                 and abs(lane.curvature) < 0.08
+                and abs(lane.lateral_error) < 0.20
+                and not cmd.cbf_active
                 and abs(cmd.steering_norm) < 0.45
                 and cmd.speed_pct >= 20.0
             ):

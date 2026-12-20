@@ -162,6 +162,7 @@ class HybridController:
         self._recovery_rel_y_m: float = 0.0
         self._recovery_cum_heading_rad: float = 0.0
         self._recovery_elapsed_s: float = 0.0
+        self._recovery_reacq_streak: int = 0
         self._reentry_ramp_s: float = 0.0
         self.loop_stall_detected: bool = False
         self._emergency_stop: bool = False
@@ -185,6 +186,7 @@ class HybridController:
         self._recovery_rel_y_m = 0.0
         self._recovery_cum_heading_rad = 0.0
         self._recovery_elapsed_s = 0.0
+        self._recovery_reacq_streak = 0
         self._reentry_ramp_s = 0.0
         self.loop_stall_detected = False
         self._cmd_history.clear()
@@ -238,11 +240,21 @@ class HybridController:
         if speed_multiplier is not None:
             self.speed_multiplier = float(np.clip(speed_multiplier, 0.5, 1.3))
         if lookahead_offset_m is not None:
-            self.lookahead_offset_m = float(np.clip(lookahead_offset_m, -0.10, 0.15))
+            self.lookahead_offset_m = float(np.clip(lookahead_offset_m, -0.05, 0.06))
         if apex_bias_ratio is not None:
             self.apex_bias_ratio = float(np.clip(apex_bias_ratio, 0.0, 0.08))
         if max_lateral_accel_mps2 is not None:
             self.max_lateral_accel_mps2 = float(np.clip(max_lateral_accel_mps2, 0.35, 2.5))
+
+    def _speed_pct_to_mps(self, speed_pct: float) -> float:
+        """Convert external throttle % to physical m/s (modeling live brushed-DC deadband)."""
+        s = float(speed_pct)
+        if s <= 0.5:
+            return 0.0
+        if self.transport_latency_s > 0.0:
+            eff_frac = max(0.08, (s - 12.0) / 88.0)
+            return eff_frac * self.max_speed_mps
+        return (s / 100.0) * self.max_speed_mps
 
     @staticmethod
     def steer_norm_to_pct(steer_norm: float) -> float:
@@ -273,7 +285,7 @@ class HybridController:
         dy = 0.0
         yaw = 0.0
         for dt_i, st_i, spd_i in selected:
-            v_i = (spd_i / 100.0) * self.max_speed_mps
+            v_i = self._speed_pct_to_mps(spd_i)
             delta_i = st_i * self.max_steer_rad
             dx += v_i * math.cos(yaw) * dt_i
             dy += v_i * math.sin(yaw) * dt_i
@@ -301,8 +313,8 @@ class HybridController:
         h_left = left_curb_m - (half_car + margin)
         h_right = right_curb_m - (half_car + margin)
 
-        # Smooth discrete-time CBF: enforce only when actually close to a curb (h < 12% of track width)
-        cbf_band = max(0.012, 0.12 * self.track_width_m)
+        # Smooth discrete-time CBF: engage early (~18% track width) so latency doesn't cause curb rides
+        cbf_band = max(0.016, 0.18 * self.track_width_m)
         enforce_left = h_left < cbf_band
         enforce_right = h_right < cbf_band
         if not enforce_left and not enforce_right:
@@ -334,10 +346,10 @@ class HybridController:
             cbf_triggered = False
 
         min_h = min(h_left, h_right)
-        if min_h < 0.04 * self.track_width_m:
-            speed_scale = 0.70
+        if min_h < 0.05 * self.track_width_m:
+            speed_scale = 0.78
         elif min_h < 0.12 * self.track_width_m:
-            speed_scale = 0.85
+            speed_scale = 0.90
         else:
             speed_scale = 1.0
 
@@ -368,20 +380,29 @@ class HybridController:
         if eff_latency_s > 0.0 and frame_age_ms > 0.0:
             eff_latency_s = float(np.clip(self.hw_base_latency_s + (frame_age_ms + lane.process_time_ms) / 1000.0, 0.0, 0.30))
 
-        # Early off-track detection: NEVER override active dash tracking on a valid roadbed!
-        # Trigger only when roadbed truly vanished (< 14%) or fallback has no curbs & < 22% roadbed.
+        # Early off-track detection: NEVER override active dash tracking with curbs due to cast shadows!
         if lane_valid and (
-            lane.roadbed_ratio < 0.14
-            or (lane.used_curb_fallback and lane.curbs_detected_count == 0 and lane.roadbed_ratio < 0.22)
+            (lane.roadbed_ratio < 0.08 and lane.curbs_detected_count == 0)
+            or (lane.used_curb_fallback and lane.curbs_detected_count == 0 and lane.roadbed_ratio < 0.18)
         ):
             lane_valid = False
 
-        # Anti-wrong-way re-acquisition gate during active recovery
+        # Anti-wrong-way re-acquisition gate during active recovery (and deadlock-free Stage 3 exit)
         if self._recovery_active and lane_valid:
-            projected_heading = abs(self._recovery_cum_heading_rad + lane.heading_error)
-            heading_jump = abs(lane.heading_error - self._last_valid_heading_error)
-            if projected_heading > 1.35 or heading_jump > 1.75:
-                lane_valid = False
+            if self.loop_stall_detected:
+                if lane.confidence >= 0.40 and abs(lane.heading_error) < 0.75:
+                    self._recovery_reacq_streak += 1
+                    if self._recovery_reacq_streak < 3:
+                        lane_valid = False
+                else:
+                    self._recovery_reacq_streak = 0
+                    lane_valid = False
+            else:
+                self._recovery_reacq_streak = 0
+                projected_heading = abs(self._recovery_cum_heading_rad + lane.heading_error)
+                heading_jump = abs(lane.heading_error - self._last_valid_heading_error)
+                if projected_heading > 1.35 or heading_jump > 1.75:
+                    lane_valid = False
 
         cbf_active = False
         wide_shift_m = 0.0
@@ -399,6 +420,7 @@ class HybridController:
             self._recovery_rel_y_m = 0.0
             self._recovery_cum_heading_rad = 0.0
             self._recovery_elapsed_s = 0.0
+            self._recovery_reacq_streak = 0
             self.loop_stall_detected = False
 
             # 1. Kinematic Smith Predictor: propagate car pose forward by eff_latency_s
@@ -420,15 +442,15 @@ class HybridController:
                 right_curb_m = lane.right_curb_clearance * half_track - dy_lat
                 phys_kappa = math.copysign(lane.curvature * 3.5, lane.heading_error) if lane.curvature > 0.02 else 0.0
 
-            # 2. Physical velocity estimate & Speed-Adaptive Lookahead (actually wired!)
-            v_est = max(0.08, (self._ema_speed_pct / 100.0) * self.max_speed_mps)
-            lookahead_m = float(
-                np.clip(
-                    self.lookahead_min_m + self.lookahead_speed_gain * v_est + self.lookahead_offset_m,
-                    self.lookahead_min_m,
-                    self.lookahead_max_m,
-                )
-            )
+            # 2. Physical velocity estimate & scale-invariant curvature-tightened steering lookahead
+            v_est = max(0.06, self._speed_pct_to_mps(self._ema_speed_pct))
+            scale_ratio = max(0.5, self.track_width_m / 0.110)
+            la_min_s = self.lookahead_min_m * scale_ratio
+            la_max_s = self.lookahead_max_m * scale_ratio
+            v_frac = float(np.clip(v_est / max(0.2, self.max_speed_mps), 0.0, 1.0))
+            raw_la = la_min_s + (la_max_s - la_min_s) * 0.65 * v_frac + self.lookahead_offset_m * scale_ratio
+            curv_tighten = 1.0 / (1.0 + 0.06 * abs(phys_kappa) * scale_ratio)
+            lookahead_m = float(np.clip(raw_la * curv_tighten, la_min_s, la_max_s))
 
             # Evaluate lookahead point on BEV polynomial if available
             if has_poly and lane.poly_coeffs_bev is not None:
@@ -483,7 +505,7 @@ class HybridController:
             # Proactive Dead-End Horizontal Corner-Wall Turn Injection (initiates 90-deg turns immediately!)
             c_wall = float(getattr(lane, "corner_wall_dir", 0.0))
             if abs(c_wall) > 0.5:
-                heading_blend = 0.45 * heading_blend + 0.55 * (c_wall * 0.72)
+                heading_blend = 0.55 * heading_blend + 0.45 * (c_wall * 0.65)
 
             # Scale-invariant physical Stanley using real velocity ratio v_est / max_speed_mps (NOT max_speed_cap!)
             v_ratio = float(np.clip(v_est / max(0.2, self.max_speed_mps), 0.15, 1.0))
@@ -504,21 +526,31 @@ class HybridController:
                 v_est_mps=v_est,
                 curbs_virtual=lane.curbs_virtual,
             )
-            # If horizontal corner wall demands turning toward open side, never let CBF lock steering straight
-            if abs(c_wall) > 0.5 and (safe_steer * c_wall) < 0.25:
-                safe_steer = float(np.clip(c_wall * 0.65, -1.0, 1.0))
+            # Gentle assist only when steering is nearly straight; never override active turn steering
+            if abs(c_wall) > 0.5 and abs(safe_steer) < 0.25:
+                safe_steer = float(np.clip(c_wall * 0.55, -1.0, 1.0))
 
             ai_expo = min(0.20, self.steering_expo * 0.35)
             expo_steer = apply_steering_expo(safe_steer, expo=ai_expo, deadzone=self.steering_deadzone)
 
-            # Adaptive EMA & Slew-Rate (damped anti-oscillation cap prevents 168ms bang-bang snaps!)
-            eff_alpha = min(0.85, self.steering_ema_alpha * 1.25) if cbf_active else min(0.58, self.steering_ema_alpha)
-            base_slew = min(self.steering_slew_rate_per_sec, 6.2)
-            eff_slew = (
-                min(self.steering_slew_rate_per_sec * self.emergency_slew_multiplier, 8.0)
-                if cbf_active
-                else base_slew
-            )
+            # Latency-aware adaptive EMA & Slew-Rate: prevent 168ms ping-pong saturation while keeping sim snappy
+            sharp_turn = cbf_active or abs(c_wall) > 0.5 or lane.curvature > 0.28 or abs(front_head_rad) > 0.30
+            if self.transport_latency_s > 0.05:
+                if cbf_active:
+                    eff_alpha = 0.70
+                    eff_slew = 9.0
+                elif sharp_turn:
+                    eff_alpha = 0.64
+                    eff_slew = 7.8
+                else:
+                    eff_alpha = 0.52
+                    eff_slew = 5.8
+            elif sharp_turn:
+                eff_alpha = min(0.82, max(self.steering_ema_alpha, 0.76))
+                eff_slew = min(self.steering_slew_rate_per_sec * 1.25, 12.5)
+            else:
+                eff_alpha = min(0.58, self.steering_ema_alpha)
+                eff_slew = min(self.steering_slew_rate_per_sec, 6.8)
             ema_target = float(np.clip(eff_alpha * expo_steer + (1.0 - eff_alpha) * self._ema_steer, -1.0, 1.0))
             self._ema_steer = slew_rate_limit(self._ema_steer, ema_target, eff_slew, dt_safe)
 
@@ -534,29 +566,29 @@ class HybridController:
             self._last_valid_heading_error = front_head_rad
             self._last_valid_lat_error = lane.lateral_error
 
-            # 6. Braking-Distance Friction-Circle Speed Planner ("Slow In, Fast Out")
+            # 6. Unified Latency-Aware Braking-Distance Friction-Circle Speed Planner ("Fast Straights, Early Brake, Fast Exit")
             self._prev_curvature = lane.curvature
             effective_cap = float(np.clip(self.max_speed_cap_pct * self.speed_multiplier, self.min_speed_pct, 100.0))
 
-            # Real physics friction circle: v_corner = sqrt(a_lat_max / |kappa_phys|)
-            k_abs = max(0.15, abs(phys_kappa))
-            v_corner_mps = math.sqrt(self.max_lateral_accel_mps2 / k_abs)
-            # Coasting braking distance limit over lookahead horizon
-            v_brake_mps = math.sqrt(v_corner_mps * v_corner_mps + 2.0 * self.coast_decel_mps2 * (lookahead_m * 0.5))
-            v_phys_mps = min(self.max_speed_mps, v_corner_mps, v_brake_mps)
-            # Smooth cruise floor so gentle curves on narrow 11cm tracks don't clamp down to 20% motor crawl
-            phys_speed_pct = max(
-                self.min_speed_pct + 0.35 * max(0.0, effective_cap - self.min_speed_pct) * (1.0 - min(1.0, lane.curvature * 2.2)),
-                (v_phys_mps / max(0.1, self.max_speed_mps)) * effective_cap,
-            )
+            far_kappa = float(getattr(lane, "far_curvature_inv_m", 0.0))
+            if abs(c_wall) > 0.5:
+                far_kappa = max(far_kappa, 6.5)
 
-            # Severity blending with entry decel / exit boost
+            v_near_mps = math.sqrt(self.max_lateral_accel_mps2 / max(0.25, abs(phys_kappa)))
+            v_far_corner_mps = math.sqrt(self.max_lateral_accel_mps2 / max(0.25, far_kappa))
+            far_horizon_m = max(lookahead_m, 1.8 * self.track_width_m)
+            d_brake = max(0.015, far_horizon_m - v_est * eff_latency_s * 0.65)
+            v_far_limit_mps = math.sqrt(v_far_corner_mps * v_far_corner_mps + 2.0 * self.coast_decel_mps2 * d_brake)
+            v_phys_mps = min(self.max_speed_mps, v_near_mps, v_far_limit_mps)
+
+            v_ratio_phys = float(np.clip(v_phys_mps / max(0.1, self.max_speed_mps), 0.0, 1.0))
+            phys_speed_pct = self.min_speed_pct + v_ratio_phys * max(0.0, effective_cap - self.min_speed_pct)
+
+            err_excess = max(0.0, abs(lane.lateral_error) - 0.15) * 0.45 + max(0.0, abs(front_head_rad) - 0.12) * 0.25
+            curv_term = lane.curvature * self.curvature_speed_gain * 0.42
             base_severity = min(
                 1.0,
-                lane.curvature * self.curvature_speed_gain * 0.50
-                + 0.35 * abs(lane.lateral_error)
-                + 0.18 * abs(front_head_rad)
-                + 0.20 * abs(self._ema_steer),
+                curv_term + err_excess + 0.14 * max(0.0, abs(self._ema_steer) - 0.18),
             )
             if delta_kappa > 0.008:
                 turn_severity = min(1.0, base_severity + self.entry_decel_gain * min(1.0, delta_kappa * 10.0))
@@ -567,13 +599,13 @@ class HybridController:
                 eff_speed_alpha = min(0.75, self.speed_ema_alpha * 1.45)
             else:
                 turn_severity = base_severity
-                eff_speed_alpha = self.speed_ema_alpha
+                eff_speed_alpha = max(self.speed_ema_alpha, 0.52) if lane.curvature < 0.12 else self.speed_ema_alpha
 
             sev_speed_pct = effective_cap - turn_severity * max(0.0, effective_cap - self.min_speed_pct)
-            target_speed_pct = min(sev_speed_pct, max(self.min_speed_pct, phys_speed_pct))
+            target_speed_pct = min(sev_speed_pct, phys_speed_pct)
 
-            # CBF & virtual-curb speed coordination
-            if cbf_active:
+            # CBF & virtual-curb speed coordination (slow whenever dangerously close to curb)
+            if cbf_speed_scale < 1.0:
                 target_speed_pct *= cbf_speed_scale
             if lane.curbs_virtual and lane.curvature > 0.20:
                 target_speed_pct *= 0.90
@@ -583,15 +615,16 @@ class HybridController:
                 self._reentry_ramp_s = max(0.0, self._reentry_ramp_s - dt_safe)
                 target_speed_pct = min(target_speed_pct, max(self.min_speed_pct, self.lost_line_crawl_speed_pct + 4.0))
 
+            # High-deflection cornering cap (straights <= 0.32 untouched; tight bends slow safely)
             steer_deflect = abs(self._ema_steer)
-            if steer_deflect > self.cornering_steer_threshold:
-                t = min(1.0, (steer_deflect - self.cornering_steer_threshold) / max(0.05, 1.0 - self.cornering_steer_threshold))
-                corner_cap = max(self.min_speed_pct, self.cruise_speed_pct - t * (self.cruise_speed_pct - self.cornering_min_speed_pct))
-                target_speed_pct = min(target_speed_pct, corner_cap)
+            if steer_deflect > 0.32:
+                t_st = min(1.0, (steer_deflect - 0.32) / 0.55)
+                steer_cap = effective_cap - t_st * max(0.0, effective_cap - self.cornering_min_speed_pct)
+                target_speed_pct = min(target_speed_pct, steer_cap)
 
             target_speed_pct = float(np.clip(target_speed_pct, self.min_speed_pct, effective_cap))
             if target_speed_pct < self._ema_speed_pct:
-                eff_speed_alpha = max(eff_speed_alpha, 0.72)
+                eff_speed_alpha = max(eff_speed_alpha, 0.75)
 
             if self._ema_speed_pct <= 0.0:
                 self._ema_speed_pct = target_speed_pct
@@ -634,6 +667,7 @@ class HybridController:
                     self._recovery_rel_y_m = 0.0
                     self._recovery_cum_heading_rad = 0.0
                     self._recovery_elapsed_s = 0.0
+                    self._recovery_reacq_streak = 0
 
                 # Closed-loop re-entry steering updated EVERY frame!
                 if lane.left_curb_clearance < 0.55 and lane.left_curb_clearance < lane.right_curb_clearance:
@@ -647,23 +681,23 @@ class HybridController:
                     target_rec_steer = self._recovery_steer_locked
 
                 self._recovery_elapsed_s += dt_safe
-                crawl = min(self.lost_line_crawl_speed_pct, self.max_speed_cap_pct)
-                est_v = (crawl / 100.0) * self.max_speed_mps
-                est_delta = target_rec_steer * self.max_steer_rad
-                self._recovery_rel_x_m += est_v * math.cos(self._recovery_cum_heading_rad) * dt_safe
-                self._recovery_rel_y_m += est_v * math.sin(self._recovery_cum_heading_rad) * dt_safe
-                self._recovery_cum_heading_rad += (est_v / max(0.015, self.wheelbase_m)) * math.tan(est_delta) * dt_safe
-
-                # Hard anti-U-turn / anti-loop failsafe stop (never turns past 90 deg into wrong-way!)
-                if (
-                    self._recovery_elapsed_s >= self.loop_stall_timeout_s
+                stalled = (
+                    self.loop_stall_detected
+                    or self._recovery_elapsed_s >= self.loop_stall_timeout_s
                     or abs(self._recovery_cum_heading_rad) >= self.recovery_max_heading_rad
-                ):
+                )
+                if stalled:
                     self.loop_stall_detected = True
                     recovery_stage = 3
                     hold_steer = target_rec_steer * 0.25
                     crawl = 0.0
                 else:
+                    crawl = min(self.lost_line_crawl_speed_pct, self.max_speed_cap_pct)
+                    est_v = self._speed_pct_to_mps(crawl)
+                    est_delta = target_rec_steer * self.max_steer_rad
+                    self._recovery_rel_x_m += est_v * math.cos(self._recovery_cum_heading_rad) * dt_safe
+                    self._recovery_rel_y_m += est_v * math.sin(self._recovery_cum_heading_rad) * dt_safe
+                    self._recovery_cum_heading_rad += (est_v / max(0.015, self.wheelbase_m)) * math.tan(est_delta) * dt_safe
                     hold_steer = target_rec_steer
 
                 # Apply smooth slew-rate in recovery too (prevents 82% single-frame steering teleports!)
@@ -672,11 +706,11 @@ class HybridController:
                 )
                 self._ema_speed_pct = float(np.clip(crawl, 0.0, 100.0))
             else:
-                # Stage 0: Brief predictive coasting through transient gap
+                # Stage 0: Brief predictive coasting through transient gap (hold strong turn angle)
                 recovering = False
-                self._ema_steer *= 0.92
+                self._ema_steer *= (0.98 if abs(self._ema_steer) > 0.25 else 0.92)
                 self._ema_speed_pct = float(
-                    np.clip(self._ema_speed_pct * 0.95, self.min_speed_pct, self.max_speed_cap_pct)
+                    np.clip(self._ema_speed_pct * 0.90, self.min_speed_pct, self.max_speed_cap_pct)
                 )
 
         wheel_pct = self.steer_norm_to_pct(self._ema_steer)

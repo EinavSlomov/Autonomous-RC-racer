@@ -253,3 +253,45 @@ def test_cbf_curb_shield_and_monotonic_safe_learner() -> None:
     )
     assert res["max_speed_cap_pct"] < 34.0
 
+
+def test_stage3_recovery_does_not_deadlock_on_valid_lane() -> None:
+    """Stage 3 stall stops integrating heading and recovers cleanly when a valid centered lane appears."""
+    ctrl = HybridController()
+    for _ in range(6):
+        ctrl.compute(_lane(lateral_error=0.8, heading_error=0.3), dt=1.0 / 30.0)
+    # Trigger Stage 3 stall
+    for _ in range(95):
+        cmd = ctrl.compute(_lane(detected=False, confidence=0.0), dt=1.0 / 30.0)
+    assert ctrl.loop_stall_detected is True
+    assert cmd.speed_pct == 0.0
+    stalled_heading = ctrl._recovery_cum_heading_rad
+
+    # Stay lost 30 extra frames while stopped: heading must NOT wind up further
+    for _ in range(30):
+        cmd = ctrl.compute(_lane(detected=False, confidence=0.0), dt=1.0 / 30.0)
+    assert cmd.speed_pct == 0.0
+    assert ctrl._recovery_cum_heading_rad == pytest.approx(stalled_heading, abs=1e-6)
+
+    # Present a clean centered lane for 4 frames -> must exit Stage 3 and drive again
+    for _ in range(4):
+        rec_cmd = ctrl.compute(_lane(detected=True, confidence=0.92, lateral_error=0.05, heading_error=0.05), dt=1.0 / 30.0)
+    assert rec_cmd.recovering is False
+    assert ctrl.loop_stall_detected is False
+    assert rec_cmd.speed_pct > 0.0
+
+
+def test_online_tuner_curb_hits_do_not_ratchet_lookahead() -> None:
+    """Curb violations must reduce speed without ratcheting lookahead_offset_m to corner-cutting extremes."""
+    tuner = OnlineTuner(config={"enabled": True})
+    for _ in range(15):
+        tuner.record_segment_outcome(
+            mean_abs_lateral_error=0.25,
+            steering_oscillation=0.05,
+            off_track_ratio=0.0,
+            mean_speed_pct=24.0,
+            curb_violations=3,
+        )
+    assert tuner.live_lookahead_offset_m <= 0.04
+    assert tuner.live_speed_multiplier < 1.0
+
+

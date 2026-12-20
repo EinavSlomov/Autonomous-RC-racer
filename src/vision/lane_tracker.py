@@ -99,6 +99,8 @@ class LaneResult:
     roadbed_cx_norm: float = 0.0
     checkered_finish_detected: bool = False
     corner_wall_dir: float = 0.0  # -1.0 = horizontal wall ahead opens LEFT, +1.0 = opens RIGHT
+    far_curvature_inv_m: float = 0.0
+    far_heading_error_rad: float = 0.0
     bev_debug_img: np.ndarray | None = None
 
 
@@ -165,6 +167,8 @@ class LaneTracker:
         self._road_close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (17, 11))
         self._road_erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
         self._red_curb_bridge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+        self._curb_gap_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        self._curb_excl_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 11))
         self._clahe = cv2.createCLAHE(
             clipLimit=self.clahe_clip_limit,
             tileGridSize=(self.clahe_tile_grid_size, self.clahe_tile_grid_size),
@@ -176,6 +180,7 @@ class LaneTracker:
         self._px_per_m: float = self._track_width_bev / max(0.05, self.track_width_m)
         self._last_curvature: float = 0.0
         self._last_menger_kappa: float = 0.0
+        self._ema_menger_kappa: float = 0.0
         self._last_heading_error: float = 0.0
         self._active_top_ratio: float = self.trapezoid_top_width_ratio
         self._active_bot_ratio: float = self.trapezoid_bottom_width_ratio
@@ -208,6 +213,7 @@ class LaneTracker:
         self._detected_frames = 0
         self._last_curvature = 0.0
         self._last_menger_kappa = 0.0
+        self._ema_menger_kappa = 0.0
         self._last_heading_error = 0.0
         self._active_top_ratio = self.trapezoid_top_width_ratio
         self._active_bot_ratio = self.trapezoid_bottom_width_ratio
@@ -232,7 +238,7 @@ class LaneTracker:
         mode = "wide" if wide_hairpin else "narrow"
         key = (width, roi_h, mode)
         if wide_hairpin:
-            top_r = max(self.trapezoid_top_width_ratio, 0.80)
+            top_r = max(self.trapezoid_top_width_ratio, 0.94)
             bot_r = max(self.trapezoid_bottom_width_ratio, 0.98)
         else:
             top_r = self.trapezoid_top_width_ratio
@@ -365,8 +371,8 @@ class LaneTracker:
                 mask = (dist_ab <= 22.0).astype(np.uint8) * 255
             else:
                 l_chan = lab[:, :, 0]
-                l_floor = max(95.0, ref_l - 42.0)
-                mask = ((l_chan >= l_floor) & (dist_ab <= 16.0)).astype(np.uint8) * 255
+                l_floor = max(85.0, min(ref_l - 68.0, med_l - 38.0))
+                mask = ((l_chan >= l_floor) & (dist_ab <= 18.0)).astype(np.uint8) * 255
         elif chroma_strength >= 10.0:
             # Colored poster board (pink, blue, yellow, green)
             dist_ab = np.linalg.norm(lab[:, :, 1:3] - med_ab, axis=2)
@@ -541,13 +547,14 @@ class LaneTracker:
         if not is_dark_on_light or raw_mask is None:
             return wall
 
-        # On dark-on-light poster boards, distinguish solid outer borders from compact center dashes
-        num_cc, labels, stats, centroids = cv2.connectedComponentsWithStats(raw_mask, connectivity=8)
+        # On dark-on-light poster boards, heal tiny 1-3px marker gaps in curbs before classifying
+        curb_src = cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, self._curb_gap_kernel)
+        num_cc, labels, stats, centroids = cv2.connectedComponentsWithStats(curb_src, connectivity=8)
         if num_cc <= 1:
             return wall
 
         # Geometric Curb vs Dash Classification (100% immune to thick near-field dashes!):
-        # A solid curb is a LONG continuous curve (diagonal >= 74 px, height >= 66 px, or width >= 88 px).
+        # A solid curb is a LONG continuous curve (diagonal >= 66 px, height >= 58 px, or width >= 74 px).
         # NEVER use `area > 210` (thick near-field dashes have high area but short length ~25-40px!).
         # NEVER exempt a long continuous border just because it drifted near the center!
         solid_cands: list[tuple[int, float]] = []
@@ -567,7 +574,7 @@ class LaneTracker:
                 else cx_center
             )
             dist_from_center = abs(cx - ref_x)
-            is_long_border = diag >= 74.0 or bh >= 66 or bw >= 88
+            is_long_border = diag >= 66.0 or bh >= 58 or bw >= 74
             if is_long_border:
                 solid_cands.append((lbl, dist_from_center))
             else:
@@ -634,21 +641,38 @@ class LaneTracker:
             row = curb_wall_mask[y]
             if row[seed_x] > 0:
                 open_xs = np.where(row[prev_l : prev_r + 1] == 0)[0]
-                if open_xs.size == 0:
-                    # Horizontal outer wall ahead! Check which side has open space / dashes
-                    if y > int(self.BEV_H * 0.25):
-                        open_left = int(np.count_nonzero(curb_wall_mask[max(0, y - 35) : y + 10, : max(1, seed_x)] == 0))
-                        open_right = int(np.count_nonzero(curb_wall_mask[max(0, y - 35) : y + 10, min(self.BEV_W - 1, seed_x) :] == 0))
+                blocked_by_wall = open_xs.size == 0
+                next_seed = seed_x
+                if not blocked_by_wall:
+                    left_open = np.where(row[:seed_x] == 0)[0]
+                    right_open = np.where(row[seed_x + 1 :] == 0)[0]
+                    w_l = int(left_open[-1]) + 1 if left_open.size > 0 else 0
+                    w_r = int(seed_x + 1 + right_open[0]) - 1 if right_open.size > 0 else (self.BEV_W - 1)
+                    wall_span = w_r - w_l + 1
+                    candidates = open_xs + prev_l
+                    next_seed = int(candidates[int(np.argmin(np.abs(candidates - seed_x)))])
+                    if wall_span >= 45 and abs(next_seed - seed_x) > 55:
+                        blocked_by_wall = True
+
+                if blocked_by_wall:
+                    # Horizontal outer wall dead-ending the corridor: infer direction from corridor-anchored dashes & which curb opened first
+                    if y > int(self.BEV_H * 0.16):
+                        y_w0 = max(0, y - 35)
+                        y_d1 = min(self.BEV_H, y + 75)
+                        d_l, d_r = 0, 0
                         if dash_mask is not None:
-                            d_l = int(np.count_nonzero(dash_mask[:, : max(1, seed_x)]))
-                            d_r = int(np.count_nonzero(dash_mask[:, min(self.BEV_W - 1, seed_x) :]))
-                            open_left += d_l * 4
-                            open_right += d_r * 4
-                        if abs(open_left - open_right) > 80:
-                            corner_wall_dir = -1.0 if open_left > open_right else 1.0
+                            corridor_expanded = cv2.dilate(corridor_mask, self._road_close_kernel, iterations=1)
+                            in_dash = cv2.bitwise_and(dash_mask, corridor_expanded)
+                            d_l = int(np.count_nonzero(in_dash[y_w0:y_d1, : max(1, seed_x)]))
+                            d_r = int(np.count_nonzero(in_dash[y_w0:y_d1, min(self.BEV_W - 1, seed_x) :]))
+                        min_y_l = min((py for _, py in left_pts), default=float(self.BEV_H))
+                        min_y_r = min((py for _, py in right_pts), default=float(self.BEV_H))
+                        curb_open_bias = (min_y_r - min_y_l) / float(self.BEV_H)
+                        score_dir = curb_open_bias * 2.2 + 0.004 * (d_r - d_l)
+                        if abs(score_dir) > 0.25:
+                            corner_wall_dir = 1.0 if score_dir > 0.0 else -1.0
                     break
-                candidates = open_xs + prev_l
-                seed_x = int(candidates[int(np.argmin(np.abs(candidates - seed_x)))])
+                seed_x = next_seed
 
             left_walls = np.where(row[:seed_x] > 0)[0]
             right_walls = np.where(row[seed_x + 1 :] > 0)[0]
@@ -728,7 +752,7 @@ class LaneTracker:
             max_side = max(bw, bh)
             if min_side > 22 and (max_side / max(1.0, float(min_side))) < 1.75:
                 continue
-            if bw > 44 and bw > 2.0 * max(1, bh) and cy > self.BEV_H * 0.55:
+            if bw > 105 and bw > 3.2 * max(1, bh) and cy > self.BEV_H * 0.55:
                 continue
             ref_x = (
                 float(pred_poly[0] * cy * cy + pred_poly[1] * cy + pred_poly[2])
@@ -743,7 +767,10 @@ class LaneTracker:
                 continue
 
             bottom_penalty = 0.35 * max(0.0, self.BEV_H * 0.90 - cy)
-            if has_prev:
+            if has_prev and abs(ref_x - cx_default) > self.BEV_W * 0.34:
+                # Edge-lock escape: if prediction drifted to screen edge, let centered corridor dashes recover lock
+                score = 0.35 * pred_dist + 0.65 * center_dist + bottom_penalty
+            elif has_prev:
                 # Continuity dominates over static screen center (fixes adjacent-lane jumping!)
                 score = 0.72 * pred_dist + 0.28 * center_dist + bottom_penalty
             else:
@@ -943,18 +970,23 @@ class LaneTracker:
 
     @staticmethod
     def _detect_checkered_finish(bev_gray: np.ndarray) -> bool:
-        """Lightweight detector for high-frequency horizontal checkered start/finish bar in near BEV."""
+        """Detect true 2D alternating checkerboard start/finish bar (rejects 1D curbs/dashes)."""
         band = bev_gray[int(bev_gray.shape[0] * 0.65) : int(bev_gray.shape[0] * 0.88), int(bev_gray.shape[1] * 0.25) : int(bev_gray.shape[1] * 0.75)]
-        if band.size < 200:
+        if band.shape[0] < 8 or band.size < 200:
             return False
-        # High-contrast alternating black/white columns across the track width
-        col_prof = np.mean(band, axis=0)
-        if float(np.max(col_prof) - np.min(col_prof)) < 75.0:
+        mid_row = band.shape[0] // 2
+        top_prof = np.mean(band[:mid_row, :], axis=0)
+        bot_prof = np.mean(band[mid_row:, :], axis=0)
+        if float(np.max(top_prof) - np.min(top_prof)) < 75.0 or float(np.max(bot_prof) - np.min(bot_prof)) < 75.0:
             return False
-        mid = 0.5 * (float(np.max(col_prof)) + float(np.min(col_prof)))
-        signs = col_prof > mid
-        transitions = int(np.count_nonzero(signs[1:] != signs[:-1]))
-        return transitions >= 6
+        top_trans = int(np.count_nonzero((top_prof > 0.5 * (float(np.max(top_prof)) + float(np.min(top_prof))))[1:] != (top_prof > 0.5 * (float(np.max(top_prof)) + float(np.min(top_prof))))[:-1]))
+        bot_trans = int(np.count_nonzero((bot_prof > 0.5 * (float(np.max(bot_prof)) + float(np.min(bot_prof))))[1:] != (bot_prof > 0.5 * (float(np.max(bot_prof)) + float(np.min(bot_prof))))[:-1]))
+        if top_trans < 6 or bot_trans < 6:
+            return False
+        if float(np.std(top_prof)) < 1e-3 or float(np.std(bot_prof)) < 1e-3:
+            return False
+        corr = float(np.corrcoef(top_prof, bot_prof)[0, 1])
+        return corr < -0.25
 
     def _build_bev_debug_img(
         self,
@@ -1001,8 +1033,8 @@ class LaneTracker:
         roi_h_raw = roi_raw.shape[0]
 
         if width > 480 and roi_h_raw >= 48:
-            # Cap downscaled width at 424px so 1280x720 RTSP stays ~8ms while 640x480 stays 320px
-            proc_w = min(width // 2, 424)
+            # Cap downscaled width at 320px to match BEV_W=320 and keep vision latency <= 11ms
+            proc_w = min(width // 2, 320)
             proc_h = max(96, int(round(height * (proc_w / float(width)))))
             m_fwd, m_inv, proc_top_y = self._get_bev_matrices(proc_w, proc_h)
             proc_roi_h = proc_h - proc_top_y
@@ -1065,13 +1097,13 @@ class LaneTracker:
             is_dark_on_light=(polarity == "dark_on_light"),
             pred_poly=pred_poly,
         )
-        # Dilate curb wall slightly ONLY for dash exclusion so MORPH_CLOSE halos on curbs
-        # can NEVER survive as fake centerline dashes (fixes 6.mp4 f=210, 8.mp4 f=100, 168ms poster!).
+        # Subtract curb barriers + halo from raw_mask BEFORE vertical closing so curb halos never become dashes
         if int(np.count_nonzero(curb_wall_mask)) > 0:
-            curb_excl_mask = cv2.dilate(curb_wall_mask, self._road_open_kernel, iterations=1)
+            curb_excl_mask = cv2.dilate(curb_wall_mask, self._curb_excl_kernel, iterations=1)
         else:
             curb_excl_mask = curb_wall_mask
-        dash_only_mask = cv2.bitwise_and(white_mask, cv2.bitwise_not(curb_excl_mask))
+        raw_dash_mask = cv2.bitwise_and(raw_mask, cv2.bitwise_not(curb_excl_mask))
+        dash_only_mask = cv2.morphologyEx(raw_dash_mask, cv2.MORPH_CLOSE, self._vert_close_kernel)
         ego_corridor, left_pts, right_pts, corner_wall_dir = self._propagate_ego_corridor(
             curb_wall_mask,
             pred_poly,
@@ -1094,7 +1126,7 @@ class LaneTracker:
                 self._ref_roadbed_lab = (cl, ca, cb)
             else:
                 rl, ra, rb = self._ref_roadbed_lab
-                self._ref_roadbed_lab = (0.98 * rl + 0.02 * cl, 0.98 * ra + 0.02 * ca, 0.98 * rb + 0.02 * cb)
+                self._ref_roadbed_lab = (0.92 * rl + 0.08 * cl, 0.92 * ra + 0.08 * ca, 0.92 * rb + 0.08 * cb)
         if curbs_detected_count == 2:
             l_arr = np.array(left_pts, dtype=np.float64)
             r_arr = np.array(right_pts, dtype=np.float64)
@@ -1102,12 +1134,13 @@ class LaneTracker:
             near_r = r_arr[r_arr[:, 1] >= self.BEV_H * 0.40, 0]
             if near_l.size > 0 and near_r.size > 0:
                 meas_w = float(np.median(near_r) - np.median(near_l))
-                if self.BEV_W * 0.28 <= meas_w <= self.BEV_W * 0.88:
+                min_w_ratio = 0.34 if red_curb_zone is not None else 0.46
+                if self.BEV_W * min_w_ratio <= meas_w <= self.BEV_W * 0.84:
                     self._track_width_bev = 0.15 * meas_w + 0.85 * self._track_width_bev
                     self._px_per_m = self._track_width_bev / max(0.05, self.track_width_m)
 
         # 3. Extract ego-corridor centerline candidates (curb walls, halos & outside-corridor lanes excluded!)
-        cand_mask = cv2.bitwise_and(white_mask, ego_corridor)
+        cand_mask = cv2.bitwise_and(dash_only_mask, ego_corridor)
         if int(np.count_nonzero(curb_excl_mask)) > 0:
             cand_mask[curb_excl_mask > 0] = 0
 
@@ -1265,19 +1298,31 @@ class LaneTracker:
         dx_dy_mid = 2.0 * a * y_mid + b
         heading_error = float(math.atan(-dx_dy_mid))
 
-        # Signed geometric curvature (both normalized for telemetry & physical 1/m for controller)
+        # Signed geometric curvature (EMA-smoothed Menger + polynomial, immune to dash jitter)
         poly_curv_signed_px = (2.0 * a) / ((1.0 + dx_dy_mid ** 2) ** 1.5)
         poly_curv_norm = abs(poly_curv_signed_px) * self.BEV_H
-        menger_abs = abs(self._last_menger_kappa)
-        angle_curv_floor = max(0.0, (abs(heading_error) - 0.26) * 0.85)
-        curvature = float(min(2.5, max(poly_curv_norm, menger_abs, angle_curv_floor)))
-        if menger_abs >= 0.08:
-            signed_curvature = float(np.clip(self._last_menger_kappa, -2.5, 2.5))
+        self._ema_menger_kappa = 0.25 * self._last_menger_kappa + 0.75 * self._ema_menger_kappa
+        menger_capped = min(abs(self._ema_menger_kappa), poly_curv_norm * 1.6 + 0.14)
+        angle_curv_floor = max(0.0, (abs(heading_error) - 0.20) * 1.15)
+        curvature = float(min(2.5, max(poly_curv_norm, menger_capped, angle_curv_floor)))
+        if poly_curv_norm >= 0.05:
+            signed_curvature = float(math.copysign(curvature, poly_curv_signed_px if abs(poly_curv_signed_px) > 1e-6 else heading_error))
+        elif abs(self._ema_menger_kappa) >= 0.12:
+            signed_curvature = float(np.clip(self._ema_menger_kappa, -2.5, 2.5))
         else:
             signed_curvature = float(math.copysign(curvature, heading_error)) if curvature > 0.02 else 0.0
 
         # Physical curvature in 1/m (positive = right turn, matching heading_error sign)
         phys_curv_inv_m = float(np.clip(signed_curvature * (self._px_per_m / float(self.BEV_H)) * 0.85, -12.0, 12.0))
+
+        # Far-horizon curvature & heading at upper BEV (early predictive speed planning)
+        y_far_spd = self.BEV_H * 0.22
+        dx_dy_far = 2.0 * a * y_far_spd + b
+        far_heading_error_rad = float(math.atan(-dx_dy_far))
+        far_curv_px = abs(2.0 * a) / ((1.0 + dx_dy_far ** 2) ** 1.5)
+        far_angle_curv = max(0.0, (abs(far_heading_error_rad) - 0.18) * 1.15)
+        far_curv_norm = min(2.5, max(far_curv_px * self.BEV_H, far_angle_curv, curvature))
+        far_curvature_inv_m = float(np.clip(far_curv_norm * (self._px_per_m / float(self.BEV_H)) * 0.85, 0.0, 12.0))
 
         self._last_curvature = curvature
         self._last_heading_error = heading_error
@@ -1313,7 +1358,7 @@ class LaneTracker:
 
         left_border_points = _project_bev_pts(left_pts)
         right_border_points = _project_bev_pts(right_pts)
-        checkered = self._detect_checkered_finish(bev_raw_gray)
+        checkered = False if polarity == "dark_on_light" else self._detect_checkered_finish(bev_raw_gray)
 
         elapsed_ms = (cv2.getTickCount() - t0) / cv2.getTickFrequency() * 1000.0
         return LaneResult(
@@ -1347,6 +1392,8 @@ class LaneTracker:
             roadbed_cx_norm=roadbed_cx_norm,
             checkered_finish_detected=checkered,
             corner_wall_dir=corner_wall_dir,
+            far_curvature_inv_m=far_curvature_inv_m,
+            far_heading_error_rad=far_heading_error_rad,
             bev_debug_img=bev_debug,
         )
 
