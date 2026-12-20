@@ -179,7 +179,12 @@ class LaneTracker:
             pred_bumper_x = self.BEV_W * 0.5 + float(self.path_extractor._prev_path_m[0, 0]) * self.calibrator.px_per_m
 
         # 2. Surface-agnostic curb/dash extraction + C++ floodFill corridor + C++ distanceTransform
-        obs = self.corridor.extract(bev_bgr, valid_mask, pred_bumper_x=pred_bumper_x)
+        obs = self.corridor.extract(
+            bev_bgr,
+            valid_mask,
+            pred_bumper_x=pred_bumper_x,
+            last_steer_norm=last_steer_norm,
+        )
 
         # 3. 2D arc-length ridge walk + ego-motion continuity
         path = self.path_extractor.extract(obs, last_steer_norm=last_steer_norm, last_speed_mps=last_speed_mps, dt=dt)

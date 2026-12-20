@@ -323,6 +323,16 @@ class ArcLengthPathExtractor:
         sin_fn = math.sin
 
         for _ in range(max_steps):
+            # Stop cleanly upon reaching top/side FOV border so the path NEVER hooks 90-deg sideways along y=0!
+            ch_cos = cos_fn(heading)
+            ch_sin = sin_fn(heading)
+            if cur_y <= 9.0 and ch_sin < -0.25:
+                break
+            if (cur_x <= 7.0 and ch_cos < -0.35) or (cur_x >= bw_m1 - 7.0 and ch_cos > 0.35):
+                break
+            if cur_y <= 15.0 and (cur_y + step_px * ch_sin) < 2.0:
+                break
+
             best_s = 0.4
             best_nx = 0.0
             best_ny = 0.0
@@ -488,7 +498,7 @@ class ArcLengthPathExtractor:
             if pred_m is not None and len(pred_m) == len(raw_m):
                 d_near = abs(float(raw_m[2, 0] - pred_m[2, 0]))
                 d_mid = abs(float(raw_m[len(raw_m) // 2, 0] - pred_m[len(pred_m) // 2, 0]))
-                if max(d_near, d_mid) > self.max_lateral_jump_m and self._outlier_streak < 3:
+                if max(d_near, d_mid) > self.max_lateral_jump_m and self._outlier_streak < 2:
                     self._outlier_streak += 1
                     fused_m = pred_m
                     conf *= 0.60

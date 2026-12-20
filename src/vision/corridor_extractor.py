@@ -182,21 +182,26 @@ class CorridorExtractor:
             rl, ra, rb = self._ref_roadbed_lab
             ref_chroma = math.hypot(ra - 128.0, rb - 128.0)
             if ref_chroma >= 10.0:
-                lo = np.array([max(55, int(rl - 78)), max(0, int(ra - 22)), max(0, int(rb - 22))], dtype=np.uint8)
-                hi = np.array([255, min(255, int(ra + 22)), min(255, int(rb + 22))], dtype=np.uint8)
+                # Asymmetric purple-LED-aware CIELAB bounds:
+                # Purple LED shifts (+a, -b) by up to (+18, -16) -> allow +22 on a_hi and -22 on b_lo.
+                # Keep (-a, +b) tight (-14, +14) so gray classroom tiles & brown cardboard/wood NEVER merge!
+                lo = np.array([max(55, int(rl - 82)), max(0, int(ra - 14)), max(0, int(rb - 22))], dtype=np.uint8)
+                hi = np.array([255, min(255, int(ra + 22)), min(255, int(rb + 14))], dtype=np.uint8)
             else:
-                l_floor = max(108, int(min(rl - 52.0, med_l - 38.0)))
-                lo = np.array([l_floor, max(0, int(ra - 12)), max(0, int(rb - 12))], dtype=np.uint8)
-                hi = np.array([255, min(255, int(ra + 12)), min(255, int(rb + 12))], dtype=np.uint8)
+                # White poster board: asymmetric purple-LED tolerance (+20 a_hi, -20 b_lo) keeps bottom 11%
+                # bumper zone intact while rejecting gray floor (L<138) and brown/tan furniture (+b)!
+                l_floor = max(112, int(min(rl - 56.0, med_l - 40.0)))
+                lo = np.array([l_floor, max(0, int(ra - 12)), max(0, int(rb - 20))], dtype=np.uint8)
+                hi = np.array([255, min(255, int(ra + 20)), min(255, int(rb + 12))], dtype=np.uint8)
             mask = cv2.inRange(lab, lo, hi)
         elif chroma >= 10.0:
-            lo = np.array([65, max(0, int(med_a - 19)), max(0, int(med_b - 19))], dtype=np.uint8)
-            hi = np.array([255, min(255, int(med_a + 19)), min(255, int(med_b + 19))], dtype=np.uint8)
+            lo = np.array([62, max(0, int(med_a - 14)), max(0, int(med_b - 20))], dtype=np.uint8)
+            hi = np.array([255, min(255, int(med_a + 20)), min(255, int(med_b + 14))], dtype=np.uint8)
             mask = cv2.inRange(lab, lo, hi)
-        elif med_l >= 145.0:
-            l_floor = max(105, int(med_l - 42.0))
-            lo = np.array([l_floor, max(0, int(med_a - 12)), max(0, int(med_b - 12))], dtype=np.uint8)
-            hi = np.array([255, min(255, int(med_a + 12)), min(255, int(med_b + 12))], dtype=np.uint8)
+        elif med_l >= 140.0:
+            l_floor = max(110, int(med_l - 44.0))
+            lo = np.array([l_floor, max(0, int(med_a - 12)), max(0, int(med_b - 20))], dtype=np.uint8)
+            hi = np.array([255, min(255, int(med_a + 20)), min(255, int(med_b + 12))], dtype=np.uint8)
             mask = cv2.inRange(lab, lo, hi)
         else:
             return None, 0.0, 0.0, None
@@ -381,6 +386,7 @@ class CorridorExtractor:
         roadbed_mask: np.ndarray | None,
         dash_mask: np.ndarray,
         pred_bumper_x: float | None = None,
+        last_steer_norm: float = 0.0,
     ) -> tuple[np.ndarray, int]:
         """Topological C++ floodFill from bumper: adjacent lanes beyond curbs are 100% unreachable!"""
         blocked = curb_wall_mask.copy()
@@ -389,7 +395,14 @@ class CorridorExtractor:
             blocked[roadbed_mask == 0] = 255
 
         seed_y = self.bev_h - 6
-        cx_default = int(round(pred_bumper_x)) if pred_bumper_x is not None else (self.bev_w // 2)
+        if pred_bumper_x is not None:
+            cx_default = int(round(pred_bumper_x))
+        elif abs(last_steer_norm) > 0.30:
+            # After a brief glare/shadow dropout inside a tight hairpin, bias seed toward the turn inside
+            # so floodFill NEVER seeds on the blank poster board outside the outer curb!
+            cx_default = self.bev_w // 2 + int(round(float(np.clip(last_steer_norm, -1.0, 1.0)) * 26.0))
+        else:
+            cx_default = self.bev_w // 2
         seed_x = int(np.clip(cx_default, 6, self.bev_w - 7))
 
         near_wall = curb_wall_mask[int(self.bev_h * 0.75) :, max(0, seed_x - 16) : min(self.bev_w, seed_x + 17)]
@@ -400,6 +413,8 @@ class CorridorExtractor:
                 seed_x = min(self.bev_w - 8, seed_x + 22)
             elif l_dash > max(20, r_dash * 2):
                 seed_x = max(8, seed_x - 22)
+            elif abs(last_steer_norm) > 0.35:
+                seed_x = int(np.clip(seed_x + int(round(last_steer_norm * 24.0)), 8, self.bev_w - 8))
 
         found_seed = False
         for y_try in range(seed_y, int(self.bev_h * 0.60), -4):
@@ -517,6 +532,7 @@ class CorridorExtractor:
         bev_bgr: np.ndarray,
         valid_mask: np.ndarray,
         pred_bumper_x: float | None = None,
+        last_steer_norm: float = 0.0,
     ) -> CorridorObservation:
         """Run full surface-agnostic corridor & distance transform extraction in BEV space."""
         bev_gray = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2GRAY)
@@ -555,6 +571,7 @@ class CorridorExtractor:
             roadbed_mask=roadbed_mask,
             dash_mask=dash_cand,
             pred_bumper_x=pred_bumper_x,
+            last_steer_norm=last_steer_norm,
         )
         dash_mask = cv2.bitwise_and(dash_cand, ego_corridor)
 

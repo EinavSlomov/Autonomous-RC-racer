@@ -129,7 +129,10 @@ def sample_domain_params(rng: np.random.Generator, stress: bool) -> SimDomainPar
         understeer_factor=float(rng.uniform(0.05, 0.14)),
         purple_led_strength=float(rng.uniform(0.65, 1.05)),
         glare_strength=float(rng.uniform(0.20, 0.60)),
-        shadow_strength=float(rng.uniform(0.05, 0.32)),
+        shadow_strength=float(rng.uniform(0.15, 0.58)),
+        brightness_scale=float(rng.uniform(0.68, 1.12)),
+        color_temp_shift=float(rng.uniform(-12.0, 12.0)),
+        clutter_enabled=True,
         noise_sigma=float(rng.uniform(1.5, 3.8)),
     )
 

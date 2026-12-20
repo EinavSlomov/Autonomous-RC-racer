@@ -435,6 +435,33 @@ def test_wide_hairpin_outer_curb_never_discarded_as_single_centerline() -> None:
     assert res.curbs_detected_count >= 1 or res.corner_wall_dir != 0.0
 
 
+def test_asymmetric_purple_led_cielab_rejects_brown_cardboard_clutter() -> None:
+    """Shadowed pink poster board with purple LED must reject adjacent tan/brown cardboard boxes on floor."""
+    w, h = 640, 360
+    roi_top = int(round(h * 0.52))
+    # Left 30% is classroom gray floor + tan cardboard box; right 70% is shadowed pink poster board
+    frame = np.full((h, w, 3), (120, 122, 118), dtype=np.uint8)
+    cv2.rectangle(frame, (0, roi_top), (int(w * 0.24), h), (82, 112, 148), -1)  # brown cardboard box
+    frame[roi_top:, int(w * 0.28) :] = (161, 157, 204)  # dimmed pink poster board
+    # Real black curbs + dashes on pink poster board
+    cv2.line(frame, (int(w * 0.36), roi_top + 8), (int(w * 0.30), h - 4), (20, 20, 24), 10)
+    cv2.line(frame, (int(w * 0.80), roi_top + 8), (int(w * 0.88), h - 4), (20, 20, 24), 10)
+    for y0 in range(roi_top + 14, h - 14, 34):
+        cv2.line(frame, (int(w * 0.58), y0), (int(w * 0.58), min(h - 4, y0 + 18)), (20, 20, 24), 8)
+    # Add realistic bottom-11% purple LED glow
+    led_h = int(h * 0.11)
+    frame[h - led_h :, :] = np.clip(
+        frame[h - led_h :, :].astype(np.int16) + np.array([38, 8, 32], dtype=np.int16), 0, 255
+    ).astype(np.uint8)
+
+    tracker = LaneTracker()
+    res = tracker.process_frame(frame)
+    assert res.detected is True
+    assert res.polarity == "dark_on_light"
+    assert res.roadbed_ratio < 0.85, "Cardboard box on classroom floor must not merge into pink poster board!"
+
+
+
 
 
 

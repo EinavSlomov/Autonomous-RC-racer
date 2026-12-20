@@ -58,33 +58,32 @@ chmod +x start.sh
 
 ## Verified Benchmark Results (Full Honest Matrix — Zero Omissions)
 
-### 1. True 1:64 Digital Twin Simulator (60 s = 1,500 frames @ 25 FPS, ALL 12 Scenarios)
+### 1. True 1:64 Digital Twin Simulator (60 s = 1,500 frames @ 25 FPS, ALL 12 Scenarios with Classroom Clutter, Diagonal Shadows & Dim Exposure)
 
-| Track Layout | Real-Car Stress (`168ms` + `-8%` trim + glare + LED) | Laps (60s) | Respawns | Wrong-Way | Curb Hits | Off-Track | Lane Lock | Mean Vision | Avg Speed |
+| Track Layout | Classroom Stress (`168ms` + `-8%` trim + clutter + shadow + dim + glare + LED) | Laps (60s) | Respawns | Wrong-Way | Curb Hits | Off-Track | Lane Lock | Mean Vision | Avg Speed |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`official_mat`** | Off | **3** | **0** | **0** | **0** | **0** | `100.0%` | `6.58 ms` | `0.217 m/s` |
-| **`official_mat`** | **ON** | **1** | **0** | **0** | **0** | **0** | `99.4%` | `6.30 ms` | `0.116 m/s` |
-| **`pink_poster_real`** | Off | **3** | **0** | **0** | `4` | **0** | `100.0%` | `6.91 ms` | `0.219 m/s` |
-| **`pink_poster_real`** | **ON** | **1** | **0** | **0** | **0** | **0** | `98.7%` | `6.48 ms` | `0.118 m/s` |
-| **`white_poster_real`** | Off | **3** | **0** | **0** | **0** | **0** | `100.0%` | `6.78 ms` | `0.213 m/s` |
-| **`white_poster_real`** | **ON** | **1** | **0** | **0** | `45` | **0** | `96.9%` | `6.19 ms` | `0.111 m/s` |
-| **`parallel_lanes`** | Off | **2** | **0** | **0** | **0** | **0** | `100.0%` | `6.05 ms` | `0.243 m/s` |
-| **`parallel_lanes`** | **ON** | **1** | **0** | **0** | **0** | **0** | `99.6%` | `5.69 ms` | `0.138 m/s` |
-| **`hairpins`** | Off | **4** | **0** | **0** | **0** | **0** | `100.0%` | `6.32 ms` | `0.256 m/s` |
-| **`hairpins`** | **ON** | **2** | **0** | **0** | **0** | **0** | `100.0%` | `5.45 ms` | `0.155 m/s` |
-| **`chicane`** | Off | **4** | **0** | **0** | **0** | **0** | `100.0%` | `6.19 ms` | `0.255 m/s` |
-| **`chicane`** | **ON** | **2** | **0** | **0** | **0** | **0** | `100.0%` | `5.17 ms` | `0.154 m/s` |
+| **`official_mat`** | Off | **3** | **0** | **0** | **0** | **0** | `100.0%` | `6.73 ms` | `0.217 m/s` |
+| **`official_mat`** | **ON** | **1** | **0** | **0** | **0** | **0** | `99.6%` | `6.89 ms` | `0.116 m/s` |
+| **`pink_poster_real`** | Off | **3** | **0** | **0** | **0** | **0** | `100.0%` | `7.11 ms` | `0.218 m/s` |
+| **`pink_poster_real`** | **ON** | **1** | **0** | **0** | `19` | **0** | `97.9%` | `6.73 ms` | `0.117 m/s` |
+| **`white_poster_real`** | Off | **3** | **0** | **0** | **0** | **0** | `100.0%` | `7.23 ms` | `0.214 m/s` |
+| **`white_poster_real`** | **ON** | **1** | **0** | **0** | `32` | **0** | `98.3%` | `6.92 ms` | `0.112 m/s` |
+| **`parallel_lanes`** | Off | **2** | **0** | **0** | **0** | **0** | `100.0%` | `6.43 ms` | `0.244 m/s` |
+| **`parallel_lanes`** | **ON** | **1** | **0** | **0** | **0** | **0** | `99.6%` | `6.32 ms` | `0.140 m/s` |
+| **`hairpins`** | Off | **4** | **0** | **0** | **0** | **0** | `100.0%` | `6.60 ms` | `0.255 m/s` |
+| **`hairpins`** | **ON** | **2** | **0** | **0** | **0** | **0** | `100.0%` | `5.87 ms` | `0.153 m/s` |
+| **`chicane`** | Off | **4** | **0** | **0** | **0** | **0** | `100.0%` | `7.11 ms` | `0.255 m/s` |
+| **`chicane`** | **ON** | **2** | **0** | **0** | **0** | **0** | `100.0%` | `5.49 ms` | `0.154 m/s` |
 
-### 2. Real Recorded FPV Videos (`data/sample_videos/` & `outputs/latest_run/original.mp4`)
+### 2. Real Recorded Classroom FPV Videos (`data/sample_videos/`, 5,268 frames)
 
-| Video | Frames | Resolution | Lane Lock | Mean Vision | p95 Vision | Mean On-Track |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`outputs/latest_run/original.mp4`** | `1,212` | `1280×720` | `93.3%` | **`5.81 ms`** | **`9.63 ms`** | `0.91` |
-| **`4.mp4`** | `818` | `848×478` | `95.8%` | `7.04 ms` | `10.07 ms` | `0.89` |
-| **`5.mp4`** | `1,501` | `848×478` | `93.0%` | `6.63 ms` | `10.27 ms` | `0.87` |
-| **`6.mp4`** | `595` | `848×478` | `97.1%` | `7.21 ms` | `10.06 ms` | `0.91` |
-| **`7.mp4`** | `899` | `848×478` | `99.7%` | `7.48 ms` | `10.30 ms` | `0.95` |
-| **`8.mp4`** | `1,455` | `848×478` | `99.9%` | `6.95 ms` | `10.26 ms` | `0.93` |
+| Video | Frames | Resolution | Lane Lock | Mean `|Δlat|` | Mean Vision |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`4.mp4`** | `818` | `848×478` | `95.1%` | `0.032` | **`4.83 ms`** |
+| **`5.mp4`** | `1,501` | `848×478` | `92.4%` | `0.060` | **`4.64 ms`** |
+| **`6.mp4`** | `595` | `848×478` | `97.0%` | `0.069` | **`4.91 ms`** |
+| **`7.mp4`** | `899` | `848×478` | `99.7%` | `0.028` | **`4.90 ms`** |
+| **`8.mp4`** | `1,455` | `848×478` | `99.4%` | `0.036` | **`4.97 ms`** |
 
 ---
 

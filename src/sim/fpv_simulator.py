@@ -52,11 +52,14 @@ class SimDomainParams:
     purple_led_strength: float = 0.0
     glare_strength: float = 0.0
     shadow_strength: float = 0.0
+    brightness_scale: float = 1.0
+    color_temp_shift: float = 0.0
+    clutter_enabled: bool = True
     noise_sigma: float = 0.0
 
     @classmethod
     def real_car_stress(cls) -> SimDomainParams:
-        """Verified S13b real-car stress profile (168ms lag, -8% trim, stiction, purple LED, glare)."""
+        """Verified S13b real-car classroom stress profile (168ms lag, -8% trim, shadows, glare, dim room, clutter)."""
         return cls(
             latency_s=0.168,
             latency_jitter_s=0.014,
@@ -69,7 +72,10 @@ class SimDomainParams:
             understeer_factor=0.10,
             purple_led_strength=1.0,
             glare_strength=0.45,
-            shadow_strength=0.20,
+            shadow_strength=0.42,
+            brightness_scale=0.86,
+            color_temp_shift=-6.0,
+            clutter_enabled=True,
             noise_sigma=2.5,
         )
 
@@ -252,11 +258,13 @@ class FPVSimulator:
         self.real_car_stress = bool(enabled)
         self.domain = SimDomainParams.real_car_stress() if self.real_car_stress else SimDomainParams()
         self._cmd_q.clear()
+        self._render_mat()
 
     def set_domain_params(self, domain: SimDomainParams) -> None:
         self.domain = domain
         self.real_car_stress = domain.latency_s > 0.01 or domain.purple_led_strength > 0.0
         self._cmd_q.clear()
+        self._render_mat()
 
     def set_surface_theme(self, theme: str) -> None:
         norm = theme if theme in ("asphalt", "poster_board") else "asphalt"
@@ -427,14 +435,49 @@ class FPVSimulator:
         return _resample_uniform(_smooth_closed_curve(raw, passes=16), step_px=3.0)
 
     def _draw_room_tiled_floor(self, mat: np.ndarray, rng: np.random.Generator) -> None:
-        """Render realistic gray lab/classroom tile floor around the poster board."""
-        mat[:, :] = (144, 146, 142)
+        """Render realistic gray classroom tile floor + off-board clutter (chair legs, shoes, cables, boxes)."""
+        mat[:, :] = (138, 140, 136)
         for gx in range(0, self.MAT_W_PX, 260):
-            cv2.line(mat, (gx, 0), (gx, self.MAT_H_PX), (112, 114, 110), 4)
+            cv2.line(mat, (gx, 0), (gx, self.MAT_H_PX), (104, 106, 102), 4)
         for gy in range(0, self.MAT_H_PX, 260):
-            cv2.line(mat, (0, gy), (self.MAT_W_PX, gy), (112, 114, 110), 4)
-        noise = rng.integers(-4, 5, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
+            cv2.line(mat, (0, gy), (self.MAT_W_PX, gy), (104, 106, 102), 4)
+        noise = rng.integers(-5, 6, size=(self.MAT_H_PX, self.MAT_W_PX, 1), dtype=np.int16)
         mat[:] = np.clip(mat.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+
+        if self.domain.clutter_enabled:
+            # World-anchored off-board floor obstacles strictly outside poster board [105..1175, 105..1535]:
+            # Dark sneakers / chair legs / cardboard box edges / power cable on tiled floor!
+            cv2.rectangle(mat, (8, 220), (88, 390), (48, 52, 58), -1)     # dark backpack/box on left floor
+            cv2.ellipse(mat, (52, 860), (36, 72), 12, 0, 360, (42, 44, 48), -1)  # sneaker/shoe left side
+            cv2.ellipse(mat, (58, 1030), (34, 68), -8, 0, 360, (46, 48, 52), -1) # second shoe left side
+            cv2.rectangle(mat, (1192, 420), (1272, 660), (82, 112, 148), -1)  # cardboard box right floor
+            cv2.circle(mat, (1228, 1050), 22, (36, 38, 42), -1)           # chair wheel right floor
+            cv2.circle(mat, (1235, 1160), 20, (36, 38, 42), -1)           # chair leg right floor
+            cv2.rectangle(mat, (360, 14), (620, 88), (58, 62, 66), -1)    # dark floor obstacle top edge
+            cv2.rectangle(mat, (760, 1552), (1040, 1628), (64, 68, 72), -1)  # bottom edge floor clutter
+            # Dark coiled power cable along top-right & bottom-left tiled floor
+            cable_pts = np.array([[980, 48], [1080, 34], [1165, 62], [1230, 140]], dtype=np.int32)
+            cv2.polylines(mat, [cable_pts], False, (28, 28, 30), 8, lineType=cv2.LINE_AA)
+
+    def _apply_world_cast_shadows(self, mat: np.ndarray) -> None:
+        """Apply realistic world-anchored diagonal classroom shadows with soft penumbra across the board/track."""
+        s_str = float(np.clip(self.domain.shadow_strength, 0.0, 0.85))
+        if s_str <= 0.02:
+            return
+        sh_mask = np.zeros((self.MAT_H_PX, self.MAT_W_PX), dtype=np.float32)
+        # Diagonal person/chair shadow cutting across upper-right corner & middle S-curve
+        poly1 = np.array([[720, 90], [1190, 90], [1040, 620], [560, 480]], dtype=np.int32)
+        cv2.fillPoly(sh_mask, [poly1], 1.0)
+        # Second softer shadow band across lower-left straight/turn transition
+        poly2 = np.array([[90, 880], [540, 1020], [420, 1440], [90, 1320]], dtype=np.int32)
+        cv2.fillPoly(sh_mask, [poly2], 0.85)
+        # Soft penumbra blur at 1/4 resolution (~2ms once on layout load!)
+        sh_small = cv2.resize(sh_mask, (self.MAT_W_PX // 4, self.MAT_H_PX // 4), interpolation=cv2.INTER_AREA)
+        sh_small = cv2.GaussianBlur(sh_small, (31, 31), 11.0)
+        sh_full = cv2.resize(sh_small, (self.MAT_W_PX, self.MAT_H_PX), interpolation=cv2.INTER_LINEAR)
+        # Darken shadowed regions by up to 42% (realistic indoor shadow — never destroys black marker contrast!)
+        dark_factor = 1.0 - (0.48 * s_str) * sh_full[:, :, None]
+        mat[:] = np.clip(mat.astype(np.float32) * dark_factor, 0.0, 255.0).astype(np.uint8)
 
     def _draw_mat_details(self, mat: np.ndarray) -> None:
         """Render official racing mat infield features (waterway, parking bay, trees, barriers)."""
@@ -550,6 +593,8 @@ class FPVSimulator:
                     col = (245, 245, 245) if (row_c + col_c) % 2 == 0 else (25, 25, 28)
                     cv2.line(mat, c_a, c_b, col, 8, lineType=cv2.LINE_AA)
 
+        # Apply world-anchored diagonal cast shadows across board & floor (moves naturally as car drives!)
+        self._apply_world_cast_shadows(mat)
         self._mat_img = mat
         self._minimap_base = cv2.resize(mat, (self.MINIMAP_W, self.MINIMAP_H), interpolation=cv2.INTER_AREA)
 
@@ -599,15 +644,39 @@ class FPVSimulator:
         ray_x_px = (dx_w * t_hit * self.PX_PER_M).astype(np.float32)
         ray_z_px = (dz_w * t_hit * self.PX_PER_M).astype(np.float32)
 
-        # Pre-rendered lab room wall above horizon
-        sky = np.zeros((horizon_y, w, 3), dtype=np.uint8)
-        grad = np.linspace(210, 174, horizon_y, dtype=np.uint8)[:, None, None]
-        sky[:] = np.broadcast_to(np.concatenate([grad, grad - 4, grad - 10], axis=2), (horizon_y, w, 3))
-        base_top = int(horizon_y * 0.80)
-        sky[base_top:horizon_y, :] = (118, 114, 108)
-        cv2.line(sky, (0, horizon_y - 1), (w - 1, horizon_y - 1), (72, 70, 68), 2)
+        # Pre-rendered 360-degree classroom horizon panorama (walls, chairs, desk legs, boxes, ceiling lights)
+        # Pans naturally with car yaw_rad so FPV mirrors a real cluttered classroom!
+        pano_w = w * 4
+        pano = np.zeros((horizon_y, pano_w, 3), dtype=np.uint8)
+        grad = np.linspace(192, 148, horizon_y, dtype=np.uint8)[:, None, None]
+        pano[:] = np.broadcast_to(np.concatenate([grad, grad - 3, grad - 8], axis=2), (horizon_y, pano_w, 3))
+        # Ceiling light strips near top
+        for lx in range(120, pano_w, 420):
+            cv2.rectangle(pano, (lx, 6), (lx + 140, 20), (242, 244, 246), -1)
+        # Classroom wall baseboard & distant floor band
+        base_top = int(horizon_y * 0.72)
+        pano[base_top:horizon_y, :] = (106, 108, 104)
+        cv2.line(pano, (0, base_top), (pano_w - 1, base_top), (76, 78, 74), 2)
+        # Classroom objects along the 360° horizon: cardboard boxes, desk legs, chair silhouettes, whiteboard
+        # Cardboard box stacks (matching real classroom videos 4.mp4-8.mp4!)
+        for bx in (180, 1240, 2080):
+            cv2.rectangle(pano, (bx, int(horizon_y * 0.25)), (bx + 95, horizon_y - 4), (105, 134, 162), -1)
+            cv2.rectangle(pano, (bx, int(horizon_y * 0.25)), (bx + 95, horizon_y - 4), (72, 92, 114), 2)
+        # Classroom tables & chair leg rows
+        for tx in (420, 920, 1560, 2240):
+            table_y = int(horizon_y * 0.48)
+            cv2.rectangle(pano, (tx, table_y), (tx + 240, table_y + 12), (168, 170, 172), -1)
+            for leg_x in range(tx + 12, tx + 235, 36):
+                cv2.line(pano, (leg_x, table_y + 12), (leg_x, horizon_y - 2), (56, 58, 62), 4)
+        # Standing student shoes/legs silhouette at two positions around the room
+        for sx in (760, 1880):
+            cv2.rectangle(pano, (sx, int(horizon_y * 0.10)), (sx + 26, horizon_y - 12), (58, 52, 48), -1)
+            cv2.rectangle(pano, (sx + 38, int(horizon_y * 0.10)), (sx + 64, horizon_y - 12), (58, 52, 48), -1)
+            cv2.ellipse(pano, (sx + 13, horizon_y - 8), (18, 9), 0, 0, 360, (34, 34, 38), -1)
+            cv2.ellipse(pano, (sx + 51, horizon_y - 8), (18, 9), 0, 0, 360, (34, 34, 38), -1)
+        cv2.line(pano, (0, horizon_y - 1), (pano_w - 1, horizon_y - 1), (68, 66, 64), 2)
 
-        entry = (ray_x_px, ray_z_px, valid, horizon_y, sky)
+        entry = (ray_x_px, ray_z_px, valid, horizon_y, pano)
         self._RAY_CACHE[key] = entry
         return entry
 
@@ -791,8 +860,26 @@ class FPVSimulator:
         )
 
         frame = np.empty((self.FPV_H, self.FPV_W, 3), dtype=np.uint8)
-        frame[:horizon_y, :] = sky
+        # Slice 360-degree classroom panorama according to current car heading (0.04ms!)
+        pano_w = sky.shape[1]
+        x_pan = int(((self.yaw_rad % (2.0 * math.pi)) / (2.0 * math.pi)) * pano_w)
+        if x_pan + self.FPV_W <= pano_w:
+            frame[:horizon_y, :] = sky[:, x_pan : x_pan + self.FPV_W]
+        else:
+            first_n = pano_w - x_pan
+            frame[:horizon_y, :first_n] = sky[:, x_pan:]
+            frame[:horizon_y, first_n:] = sky[:, : self.FPV_W - first_n]
         frame[horizon_y:, :] = ground
+
+        # Ambient exposure & room white-balance variation (bright daylight vs dim fluorescent classroom!)
+        b_scale = float(np.clip(self.domain.brightness_scale, 0.55, 1.25))
+        c_shift = float(np.clip(self.domain.color_temp_shift, -18.0, 18.0))
+        if abs(b_scale - 1.0) > 0.01 or abs(c_shift) > 0.5:
+            f32 = frame.astype(np.float32) * b_scale
+            if abs(c_shift) > 0.5:
+                f32[:, :, 0] += c_shift        # B channel
+                f32[:, :, 2] -= c_shift * 0.8  # R channel
+            frame = np.clip(f32, 0.0, 255.0).astype(np.uint8)
 
         # Domain Randomization visual artifacts (smooth radial glare, soft shadow, purple LED, noise)
         if self.domain.glare_strength > 0.01:
@@ -813,13 +900,8 @@ class FPVSimulator:
                 patch = frame[gy0:gy1, gx0:gx1].astype(np.float32) + glare_add
                 frame[gy0:gy1, gx0:gx1] = np.clip(patch, 0.0, 255.0).astype(np.uint8)
 
-        if self.domain.shadow_strength > 0.01:
-            # Smooth horizontal penumbra cast shadow across one side of the track
-            sh_w = int(self.FPV_W * 0.45)
-            min_scale = max(0.58, 1.0 - 0.30 * self.domain.shadow_strength)
-            t_sh = np.linspace(0.0, 1.0, sh_w, dtype=np.float32)
-            ramp = (min_scale + (1.0 - min_scale) * (t_sh * t_sh * (3.0 - 2.0 * t_sh)))[None, :, None]
-            frame[horizon_y:, :sh_w] = (frame[horizon_y:, :sh_w].astype(np.float32) * ramp).astype(np.uint8)
+        # World-anchored diagonal cast shadows are already baked physically into _mat_img
+        # via _apply_world_cast_shadows() (no artificial static screen-space darkening!).
 
         if self.domain.purple_led_strength > 0.01:
             led_h = int(self.FPV_H * 0.11)
