@@ -461,6 +461,32 @@ def test_asymmetric_purple_led_cielab_rejects_brown_cardboard_clutter() -> None:
     assert res.roadbed_ratio < 0.85, "Cardboard box on classroom floor must not merge into pink poster board!"
 
 
+def test_poster_board_polarity_never_flips_on_dark_bedroom_floor() -> None:
+    """Once locked onto a poster board, staring at a dark bedroom floor >20 frames must NEVER flip to light_on_dark."""
+    w, h = 640, 360
+    roi_top = int(round(h * 0.50))
+    tracker = LaneTracker()
+
+    # Warm-up frame on white poster board with black curbs & dashes (locks _ref_roadbed_lab)
+    board = np.full((h, w, 3), (225, 225, 222), dtype=np.uint8)
+    cv2.line(board, (int(w * 0.25), roi_top + 6), (int(w * 0.16), h - 4), (20, 20, 24), 10)
+    cv2.line(board, (int(w * 0.75), roi_top + 6), (int(w * 0.84), h - 4), (20, 20, 24), 10)
+    for y0 in range(roi_top + 14, h - 14, 34):
+        cv2.line(board, (w // 2, y0), (w // 2, min(h - 4, y0 + 18)), (20, 20, 24), 8)
+    r0 = tracker.process_frame(board)
+    assert r0.polarity == "dark_on_light"
+    assert r0.detected is True
+
+    # Stare at warm dark bedroom floor (85% of ROI) with white poster edge at very bottom (15%) for 25 frames!
+    floor = np.full((h, w, 3), (95, 118, 134), dtype=np.uint8)
+    floor[int(h * 0.90) :, :] = (210, 210, 206)
+    for _ in range(25):
+        rf = tracker.process_frame(floor)
+        assert rf.polarity == "dark_on_light"
+        assert rf.on_track_score < 0.35
+
+
+
 
 
 

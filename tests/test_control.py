@@ -379,5 +379,17 @@ def test_cmaes_optimizer_and_lexicographic_fitness() -> None:
     p = unit_to_params_dict(opt2.mean)
     assert p["lookahead_max_m"] >= p["lookahead_min_m"] + 0.04
 
+    # Invariant: every CMA-ES PARAM_SPEC must map 1:1 to a real ControlConfig field and real HybridController attribute
+    from src.core.config import ControlConfig
+    from src.training.overnight_trainer import apply_params_to_controller
+
+    ctrl_fields = set(ControlConfig.__dataclass_fields__.keys())
+    for sp in PARAM_SPECS:
+        assert sp.name in ctrl_fields, f"CMA-ES PARAM_SPEC {sp.name!r} does not exist in ControlConfig"
+    ctrl = HybridController()
+    before_attrs = set(ctrl.__dict__.keys())
+    apply_params_to_controller(ctrl, p)
+    assert set(ctrl.__dict__.keys()) == before_attrs, "apply_params_to_controller created unknown attributes!"
+
 
 

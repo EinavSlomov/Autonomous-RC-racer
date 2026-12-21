@@ -110,3 +110,22 @@ def test_tech_fpv_driver_calibration_trim_and_scale() -> None:
     expected_pkt2 = encode_drive_packet(56.0, 40.0)
     assert sent_pkt2[STEERING_BYTE_OFFSET] == expected_pkt2[STEERING_BYTE_OFFSET]
     assert sent_pkt2[THROTTLE_BYTE_OFFSET] == expected_pkt2[THROTTLE_BYTE_OFFSET]
+
+
+def test_save_hardware_calibration_accepts_dict_and_dataclass(tmp_path) -> None:
+    """save_hardware_calibration must persist both dict (pipeline auto-trim) and dataclass forms cleanly."""
+    from src.core.config import HardwareCalibration, load_system_config, save_hardware_calibration
+
+    cfg_path = tmp_path / "control.yaml"
+    cfg_path.write_text("control:\n  max_speed_cap_pct: 46.0\n", encoding="utf-8")
+
+    save_hardware_calibration({"steering_trim_pct": -1.75, "camera_center_offset_px": 3.5}, control_path=cfg_path)
+    loaded = load_system_config(control_path=cfg_path)
+    assert loaded.calibration.steering_trim_pct == -1.75
+    assert loaded.calibration.camera_center_offset_px == 3.5
+    assert loaded.control.max_speed_cap_pct == 46.0
+
+    save_hardware_calibration(HardwareCalibration(steering_trim_pct=2.25), control_path=cfg_path)
+    loaded2 = load_system_config(control_path=cfg_path)
+    assert loaded2.calibration.steering_trim_pct == 2.25
+    assert loaded2.control.max_speed_cap_pct == 46.0

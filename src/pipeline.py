@@ -460,7 +460,7 @@ class RacingPipeline:
 
     def _load_hw_calibration(self) -> dict[str, Any]:
         cal: dict[str, Any] = {
-            "steering_trim_pct": -12.0,
+            "steering_trim_pct": -2.0,
             "left_steer_scale": 1.0,
             "right_steer_scale": 1.0,
             "inverse_servo_deadband_pct": 1.5,

@@ -103,7 +103,7 @@ To optimize `ControlConfig` parameters overnight across randomized 1:64 physics,
 ---
 
 ## Testing & Verification
-Run the full automated unit & end-to-end integration test suite (45 tests):
+Run the full automated unit & end-to-end integration test suite (48 tests):
 ```bash
 .\venv\Scripts\python.exe -m pytest -v
 ```

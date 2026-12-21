@@ -47,20 +47,20 @@ class ParamSpec:
     default: float
 
 
-# 12 physical, interpretable ControlConfig parameters (normalized to [0, 1] inside CMA-ES)
+# 12 physical, interpretable ControlConfig parameters mapped 1:1 to config/control.yaml
 PARAM_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("steering_gain", 0.65, 1.55, 1.05),
-    ParamSpec("kp", 0.30, 1.25, 0.72),
-    ParamSpec("kd", 0.02, 0.25, 0.09),
-    ParamSpec("ki", 0.01, 0.20, 0.06),
-    ParamSpec("lookahead_min_m", 0.075, 0.145, 0.105),
-    ParamSpec("lookahead_max_m", 0.165, 0.300, 0.220),
-    ParamSpec("stanley_heading_gain", 0.50, 1.50, 0.95),
-    ParamSpec("max_speed_cap_pct", 30.0, 68.0, 46.0),
-    ParamSpec("min_corner_speed_pct", 18.0, 32.0, 21.0),
-    ParamSpec("max_lateral_accel_mps2", 0.55, 1.85, 0.95),
-    ParamSpec("wide_line_max_shift_ratio", 0.05, 0.45, 0.30),
-    ParamSpec("rollout_safety_margin_m", 0.004, 0.016, 0.008),
+    ParamSpec("stanley_kp", 0.30, 1.45, 1.25),
+    ParamSpec("kd", 0.02, 0.25, 0.12),
+    ParamSpec("ki", 0.01, 0.20, 0.02),
+    ParamSpec("lookahead_min_m", 0.070, 0.145, 0.075),
+    ParamSpec("lookahead_max_m", 0.160, 0.300, 0.180),
+    ParamSpec("heading_weight", 0.40, 1.25, 0.72),
+    ParamSpec("max_speed_cap_pct", 30.0, 68.0, 42.0),
+    ParamSpec("cornering_min_speed_pct", 19.0, 32.0, 21.0),
+    ParamSpec("max_lateral_accel_mps2", 0.55, 1.85, 1.05),
+    ParamSpec("wide_line_max_shift_ratio", 0.05, 0.45, 0.32),
+    ParamSpec("cbf_safety_margin_m", 0.006, 0.018, 0.012),
 )
 
 
@@ -82,8 +82,8 @@ def unit_to_params_dict(unit_vec: np.ndarray) -> dict[str, float]:
     # Enforce physical ordering invariant: lookahead_max_m >= lookahead_min_m + 0.04
     if out["lookahead_max_m"] < out["lookahead_min_m"] + 0.04:
         out["lookahead_max_m"] = round(min(0.30, out["lookahead_min_m"] + 0.04), 5)
-    if out["max_speed_cap_pct"] < out["min_corner_speed_pct"] + 8.0:
-        out["max_speed_cap_pct"] = round(min(68.0, out["min_corner_speed_pct"] + 8.0), 3)
+    if out["max_speed_cap_pct"] < out["cornering_min_speed_pct"] + 8.0:
+        out["max_speed_cap_pct"] = round(min(68.0, out["cornering_min_speed_pct"] + 8.0), 3)
     return out
 
 
@@ -100,17 +100,17 @@ def extract_baseline_params(control_path: str | Path = "config/control.yaml") ->
 def apply_params_to_controller(ctrl: HybridController, params: dict[str, float]) -> None:
     """Apply a candidate parameter dict cleanly onto a HybridController instance."""
     ctrl.steering_gain = float(params["steering_gain"])
-    ctrl.kp = float(params["kp"])
+    ctrl.kp = float(params["stanley_kp"])
     ctrl.kd = float(params["kd"])
     ctrl.ki = float(params["ki"])
     ctrl.lookahead_min_m = float(params["lookahead_min_m"])
     ctrl.lookahead_max_m = max(ctrl.lookahead_min_m + 0.04, float(params["lookahead_max_m"]))
-    ctrl.stanley_heading_gain = float(params["stanley_heading_gain"])
+    ctrl.heading_weight = float(params["heading_weight"])
     ctrl.max_speed_cap_pct = float(params["max_speed_cap_pct"])
-    ctrl.min_corner_speed_pct = float(params["min_corner_speed_pct"])
+    ctrl.cornering_min_speed_pct = float(params["cornering_min_speed_pct"])
     ctrl.max_lateral_accel_mps2 = float(params["max_lateral_accel_mps2"])
     ctrl.wide_line_max_shift_ratio = float(params["wide_line_max_shift_ratio"])
-    ctrl.rollout_safety_margin_m = float(params["rollout_safety_margin_m"])
+    ctrl.cbf_safety_margin_m = float(params["cbf_safety_margin_m"])
 
 
 def sample_domain_params(rng: np.random.Generator, stress: bool) -> SimDomainParams:

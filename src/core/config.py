@@ -69,7 +69,7 @@ class CameraSpec:
 class HardwareCalibration:
     """Runtime-adjustable physical car & camera calibration."""
 
-    steering_trim_pct: float = -5.96
+    steering_trim_pct: float = -2.0
     left_steer_scale: float = 1.0
     right_steer_scale: float = 1.0
     inverse_servo_deadband_pct: float = 1.5
@@ -348,7 +348,7 @@ def load_system_config(
 
 
 def save_hardware_calibration(
-    cal: HardwareCalibration,
+    cal: HardwareCalibration | dict[str, Any],
     control_path: str | Path = "config/control.yaml",
 ) -> None:
     """Persist only the hardware_calibration section without clobbering other fields."""
@@ -356,7 +356,8 @@ def save_hardware_calibration(
     raw: dict[str, Any] = {}
     if p.exists():
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    d = asdict(cal)
+    defaults = asdict(HardwareCalibration())
+    d = {**defaults, **(cal if isinstance(cal, dict) else asdict(cal))}
     raw["hardware_calibration"] = {
         "steering_trim_pct": round(float(d["steering_trim_pct"]), 2),
         "left_steer_scale": round(float(d["left_steer_scale"]), 3),

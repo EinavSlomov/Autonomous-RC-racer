@@ -145,6 +145,11 @@ class CorridorExtractor:
         if self._polarity_lock is None:
             self._polarity_lock = raw_pol
             self._polarity_switch_streak = 0
+        elif self._polarity_lock == "dark_on_light" and self._ref_roadbed_lab is not None:
+            # Once a poster board has been verified & locked in CIELAB, NEVER flip to light_on_dark
+            # mid-run just because the car glanced off the board edge onto a dark bedroom/classroom floor!
+            self._polarity_switch_streak = 0
+            return "dark_on_light"
         elif raw_pol != self._polarity_lock:
             self._polarity_switch_streak += 1
             if self._polarity_switch_streak >= 15:
