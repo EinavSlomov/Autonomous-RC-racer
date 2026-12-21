@@ -670,8 +670,14 @@ class RacingPipeline:
 
     def start(self) -> None:
         with self._lock:
+            was_running = self._running
             self.controller.reset()
             self.controller.set_emergency_stop(False)
+            if self._mode == "live" and not was_running:
+                # Always reset vision lock & run counters when starting a Live Car run so carrying
+                # the car across a floor/desk during idle preview never locks onto the wrong surface!
+                self.tracker.reset()
+                self._clear_run_accumulators()
             self._telemetry.emergency_stopped = False
             self._running = True
             self._telemetry.running = True

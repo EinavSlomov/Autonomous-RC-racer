@@ -118,6 +118,7 @@ class CorridorExtractor:
         self._polarity_lock: str | None = None
         self._polarity_switch_streak: int = 0
         self._ref_roadbed_lab: tuple[float, float, float] | None = None
+        self._roadbed_miss_streak: int = 0
         self._track_width_bev: float = self.track_width_m * self.px_per_m
         self._ema_left_curb_m: float | None = None
         self._ema_right_curb_m: float | None = None
@@ -126,6 +127,7 @@ class CorridorExtractor:
         self._polarity_lock = None
         self._polarity_switch_streak = 0
         self._ref_roadbed_lab = None
+        self._roadbed_miss_streak = 0
         self._track_width_bev = self.track_width_m * self.px_per_m
         self._ema_left_curb_m = None
         self._ema_right_curb_m = None
@@ -160,7 +162,10 @@ class CorridorExtractor:
         return self._polarity_lock
 
     def _extract_roadbed_mask(
-        self, bev_bgr: np.ndarray, valid_mask: np.ndarray
+        self,
+        bev_bgr: np.ndarray,
+        valid_mask: np.ndarray,
+        ignore_ref: bool = False,
     ) -> tuple[np.ndarray | None, float, float, tuple[float, float, float] | None]:
         """Fast half-res BEV roadbed segmentation with interior hole-filling (never erodes black lines!)."""
         sw, sh = self.bev_w // 2, self.bev_h // 2
@@ -183,7 +188,7 @@ class CorridorExtractor:
         med_b = float(np.median(seed_px[:, 2]))
         chroma = math.hypot(med_a - 128.0, med_b - 128.0)
 
-        if self._ref_roadbed_lab is not None:
+        if self._ref_roadbed_lab is not None and not ignore_ref:
             rl, ra, rb = self._ref_roadbed_lab
             ref_chroma = math.hypot(ra - 128.0, rb - 128.0)
             if ref_chroma >= 10.0:
@@ -285,11 +290,13 @@ class CorridorExtractor:
             thresh = max(22.0, min(115.0, float(otsu_t) * 0.85))
             _, raw = cv2.threshold(bh, thresh, 255, cv2.THRESH_BINARY)
 
-            # Fast 2-step geodesic dilation for glare-faded marker lines
+            # Fast 2-step geodesic dilation for glare-faded marker lines.
+            # NEVER apply 2x2 MORPH_OPEN here: a 3mm black marker line on 1:64 boards is 1.5px wide
+            # in 500px/m BEV, and MORPH_OPEN shatters continuous solid curbs into disconnected dots!
             _, weak = cv2.threshold(bh, max(14.0, thresh * 0.55), 255, cv2.THRESH_BINARY)
             grow = cv2.bitwise_and(cv2.dilate(raw, self._k3, iterations=1), weak)
             raw = cv2.bitwise_or(raw, cv2.bitwise_and(cv2.dilate(grow, self._k3, iterations=1), weak))
-            return cv2.morphologyEx(raw, cv2.MORPH_OPEN, self._k2)
+            return raw
 
         p50, p985 = histogram_percentiles(bev_gray, active, (50.0, 98.5))
         if (p985 - p50) < self.cfg.min_contrast_delta:
@@ -552,6 +559,35 @@ class CorridorExtractor:
 
         if is_dark:
             roadbed_mask, roadbed_ratio, roadbed_cx_norm, cand_lab = self._extract_roadbed_mask(bev_bgr, valid_mask)
+            # Safe poster-board re-acquisition: if the car was picked up from a grey floor or different-color
+            # poster board and placed onto a real vivid/bright poster board with dark markings, re-lock cleanly
+            # after 6 consecutive miss frames (never re-locks onto a dim/blank bedroom or classroom floor!).
+            if self._ref_roadbed_lab is not None and roadbed_ratio < 0.25:
+                self._roadbed_miss_streak += 1
+                if self._roadbed_miss_streak >= 6 and cand_lab is not None:
+                    cl, ca, cb = cand_lab
+                    rl, ra, rb = self._ref_roadbed_lab
+                    cand_chroma = math.hypot(ca - 128.0, cb - 128.0)
+                    is_true_board = (cand_chroma >= 12.0 and cl >= 105.0) or (cl >= 158.0)
+                    color_shifted = math.hypot(ca - ra, cb - rb) >= 14.0 or abs(cl - rl) >= 35.0
+                    if is_true_board and color_shifted:
+                        fresh_rb, fresh_ratio, fresh_cx, fresh_lab = self._extract_roadbed_mask(
+                            bev_bgr, valid_mask, ignore_ref=True
+                        )
+                        if fresh_rb is not None and fresh_ratio >= 0.35 and fresh_lab is not None:
+                            fresh_mark = self._extract_markings(bev_gray, valid_mask, True, fresh_rb)
+                            fresh_wall, _ = self._build_curb_wall_mask(fresh_mark, None, True)
+                            if cv2.countNonZero(fresh_mark) >= 120 and cv2.countNonZero(fresh_wall) >= 60:
+                                self._ref_roadbed_lab = fresh_lab
+                                self._roadbed_miss_streak = 0
+                                roadbed_mask, roadbed_ratio, roadbed_cx_norm, cand_lab = (
+                                    fresh_rb,
+                                    fresh_ratio,
+                                    fresh_cx,
+                                    fresh_lab,
+                                )
+            elif roadbed_ratio >= 0.30:
+                self._roadbed_miss_streak = 0
         else:
             hsv = cv2.cvtColor(bev_bgr, cv2.COLOR_BGR2HSV)
             r1 = cv2.inRange(hsv, self.red_hsv_low_1, self.red_hsv_high_1)
@@ -591,13 +627,15 @@ class CorridorExtractor:
         )
         curbs_cnt = int(len(left_pts) >= 2) + int(len(right_pts) >= 2)
 
-        # Latch reference poster-board LAB color permanently (until reset()) once real track is confirmed!
+        # Latch reference poster-board LAB color once a real poster board (never dim grey floor!) is confirmed!
         if is_dark and curbs_cnt >= 1 and roadbed_ratio >= 0.35 and cand_lab is not None:
+            cl, ca, cb = cand_lab
+            cand_chroma = math.hypot(ca - 128.0, cb - 128.0)
             if self._ref_roadbed_lab is None:
-                self._ref_roadbed_lab = cand_lab
+                if cand_chroma >= 10.0 or cl >= 152.0:
+                    self._ref_roadbed_lab = cand_lab
             else:
                 rl, ra, rb = self._ref_roadbed_lab
-                cl, ca, cb = cand_lab
                 # Only update gently if consistent with existing surface (never drift onto floor!)
                 if math.hypot(ca - ra, cb - rb) < 18.0 and abs(cl - rl) < 40.0:
                     self._ref_roadbed_lab = (0.94 * rl + 0.06 * cl, 0.94 * ra + 0.06 * ca, 0.94 * rb + 0.06 * cb)

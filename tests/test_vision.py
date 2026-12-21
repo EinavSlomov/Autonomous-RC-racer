@@ -486,6 +486,36 @@ def test_poster_board_polarity_never_flips_on_dark_bedroom_floor() -> None:
         assert rf.on_track_score < 0.35
 
 
+def test_surface_reacquisition_to_pink_board_with_thin_curbs() -> None:
+    """Moving car from a white board / floor lock onto a pink board with thin marker curbs must re-lock cleanly."""
+    w, h = 640, 360
+    roi_top = int(round(h * 0.50))
+    tracker = LaneTracker()
+
+    # Simulate stale white-board / desk lock from idle preview before placing car on pink board
+    tracker.corridor._polarity_lock = "dark_on_light"  # noqa: SLF001
+    tracker.corridor._ref_roadbed_lab = (185.0, 128.0, 128.0)  # noqa: SLF001
+
+    # Pink classroom poster board (BGR ~(148, 118, 195)) with thin 4px black marker curbs & center dashes
+    pink = np.full((h, w, 3), (148, 118, 195), dtype=np.uint8)
+    pink[:roi_top, :] = (125, 125, 122)  # classroom background above horizon
+    cv2.line(pink, (int(w * 0.30), roi_top), (int(w * 0.16), h - 1), (22, 20, 24), 4)
+    cv2.line(pink, (int(w * 0.70), roi_top), (int(w * 0.84), h - 1), (22, 20, 24), 4)
+    for y0 in range(roi_top + 14, h - 14, 34):
+        cv2.line(pink, (w // 2, y0), (w // 2, min(h - 4, y0 + 16)), (22, 20, 24), 4)
+
+    res = None
+    for _ in range(8):
+        res = tracker.process_frame(pink)
+    assert res is not None
+    assert res.detected is True
+    assert res.polarity == "dark_on_light"
+    assert res.on_track_score >= 0.75
+    assert res.curbs_detected_count == 2
+    assert tracker.corridor._ref_roadbed_lab is not None  # noqa: SLF001
+    assert tracker.corridor._ref_roadbed_lab[1] > 142.0  # re-locked onto pink (+a) roadbed!
+
+
 
 
 
